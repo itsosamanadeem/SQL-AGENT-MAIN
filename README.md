@@ -1,0 +1,365 @@
+# SQL AI Query Agent
+
+An AI-powered SQL Server Query Assistant built with **LangChain**, **LangGraph**, **FastAPI**, **Ollama**, and **PostgreSQL (PGVector)**.
+
+The agent allows users to ask questions in plain English and automatically generates, validates, and executes SQL queries against Microsoft SQL Server views while maintaining conversation context.
+
+---
+
+## Features
+
+* AI-powered natural language to SQL
+* Microsoft SQL Server support
+* LangGraph Agent with persistent conversation memory
+* PostgreSQL checkpoint storage
+* Tool-calling architecture
+* View discovery
+* Schema inspection
+* Safe read-only SQL execution
+* Follow-up conversation support
+* FastAPI REST API
+* Docker support
+* PGVector database
+* Responsive web UI
+* Local LLM using Ollama
+
+---
+
+## Tech Stack
+
+### Backend
+
+* FastAPI
+* LangChain
+* LangGraph
+* SQLAlchemy
+* PyODBC
+* PostgreSQL
+* PGVector
+* Ollama
+* Python 3.12
+
+### Database
+
+* Microsoft SQL Server
+* PostgreSQL (PGVector)
+
+### LLM
+
+* Ollama
+* Llama 3.2
+* MXBAI Embed Large
+
+---
+
+# Architecture
+
+```text
+                User
+                  │
+                  ▼
+          FastAPI REST API
+                  │
+                  ▼
+        LangGraph SQL Agent
+                  │
+        ┌─────────┴─────────┐
+        │                   │
+        ▼                   ▼
+   SQL Server Tools    PostgreSQL
+                        Checkpointer
+        │
+        ▼
+ Microsoft SQL Server
+```
+
+---
+
+# Project Structure
+
+```text
+.
+├── api.py
+├── agent.py
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml
+├── .env
+├── static/
+├── postgres_data/
+└── README.md
+```
+
+---
+
+# Agent Workflow
+
+1. User asks a question.
+2. Agent loads previous conversation using the thread ID.
+3. Agent discovers available SQL Server views.
+4. Agent retrieves the schema of the required view.
+5. Agent generates a SQL query.
+6. Agent validates the generated query.
+7. Agent executes the query.
+8. Agent formats the result into natural language.
+9. Conversation state is saved automatically.
+
+---
+
+# Available Tools
+
+### 1. Get Available Views
+
+Returns every SQL Server view available within the configured schema.
+
+---
+
+### 2. Get View Schema
+
+Returns:
+
+* Column names
+* Data types
+* Nullable information
+* Default values
+
+---
+
+### 3. Execute Query
+
+Executes only read-only SQL statements.
+
+Restrictions include:
+
+* SELECT only
+* CTE (WITH) support
+* No INSERT
+* No UPDATE
+* No DELETE
+* No DROP
+* No ALTER
+* No CREATE
+* No TRUNCATE
+* No EXECUTE
+
+---
+
+# Prerequisites
+
+Install:
+
+* Python 3.12+
+* Docker
+* Docker Compose
+* Ollama
+* Microsoft ODBC Driver 18
+* Microsoft SQL Server
+
+---
+
+# Install Ollama
+
+Download and install Ollama:
+
+https://ollama.com
+
+Pull the required models:
+
+```bash
+ollama pull llama3.2:3b
+ollama pull mxbai-embed-large
+```
+
+Start Ollama:
+
+```bash
+ollama serve
+```
+
+---
+
+# Environment Variables
+
+Create a `.env` file.
+
+```env
+# PostgreSQL
+PGVECTOR_PASSWORD=postgres
+PGVECTOR_USER=postgres
+PGVECTOR_DB=postgres
+PGVECTOR_HOST=localhost
+PGVECTOR_PORT=5435
+
+# SQL Server
+DB_DRIVER=ODBC Driver 18 for SQL Server
+DB_USER=YOUR_SQL_USER
+DB_PASSWORD=YOUR_PASSWORD
+DB_HOST=YOUR_SERVER
+DB_PORT=1433
+DB_NAME=YOUR_DATABASE
+DB_ENCRYPT=no
+DB_TRUST_SERVER_CERTIFICATE=yes
+
+# Ollama
+OLLAMA_MODEL=llama3.2:3b
+OLLAMA_EMBEDDING_MODEL=mxbai-embed-large:latest
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_TEMPERATURE=0
+OLLAMA_VERBOSE=False
+
+# Chat History
+CHAT_HISTORY_CONTEXT_LIMIT=12
+```
+
+> **Note:** Never commit real passwords, API keys, or production connection details to GitHub. Keep them only in your local `.env` file.
+
+---
+
+# Docker
+
+Build the project
+
+```bash
+docker compose up --build
+```
+
+Run in the background
+
+```bash
+docker compose up -d
+```
+
+Stop containers
+
+```bash
+docker compose down
+```
+
+---
+
+# Running Without Docker
+
+Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+Run the API
+
+```bash
+uvicorn api:app --reload
+```
+
+The API will be available at
+
+```
+http://localhost:8000
+```
+
+---
+
+# REST API
+
+## Chat
+
+```
+POST /api/chat
+```
+
+Parameters
+
+```
+question
+thread_id
+```
+
+Example
+
+```
+POST /api/chat?question=Top%2010%20customers&thread_id=abc123
+```
+
+---
+
+# Persistent Memory
+
+Conversation history is stored in PostgreSQL using LangGraph's `PostgresSaver`.
+
+Benefits include:
+
+* Multi-turn conversations
+* Persistent chat history
+* Follow-up questions
+* Survives application restarts
+* Multiple conversation threads
+
+---
+
+# Security
+
+The SQL execution tool enforces:
+
+* Read-only queries
+* Single statement execution
+* Blocked DML commands
+* Blocked DDL commands
+* Maximum row limits
+
+---
+
+# Future Improvements
+
+* Authentication
+* Role-based access control
+* Query visualization
+* CSV export
+* Chart generation
+* Multi-database support
+* Embedding-based schema retrieval
+* Redis caching
+* Streaming responses
+* Conversation management
+* Chat history sidebar
+
+---
+
+# Dependencies
+
+Main packages:
+
+* FastAPI
+* LangChain
+* LangGraph
+* LangGraph PostgreSQL Checkpointer
+* SQLAlchemy
+* PyODBC
+* Psycopg
+* LangChain Ollama
+* Pandas
+* Python Dotenv
+* Uvicorn
+
+---
+
+# License
+
+This project is released under the MIT License.
+
+---
+
+# Contributing
+
+Contributions, feature requests, and bug reports are welcome.
+
+Feel free to fork the repository and submit a pull request.
+
+---
+
+# Author
+
+**Osama Nadeem**
+
+Software Developer | AI Engineer | Odoo Developer
+
+If you find this project useful, consider giving it a ⭐ on GitHub.
