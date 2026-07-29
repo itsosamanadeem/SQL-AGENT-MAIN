@@ -43,3 +43,86 @@ export interface AuthSession {
   token_type: "bearer";
   user: AuthUser;
 }
+
+export interface DatabaseConnection {
+  id: string;
+  organization_id: string;
+  name: string;
+  database_type: "sqlserver";
+  host: string;
+  port: number;
+  database_name: string;
+  username: string;
+  password_configured: boolean;
+  driver: string;
+  encrypt: string;
+  trust_server_certificate: string;
+  default_schema: string;
+  allowed_views: string[];
+  last_tested_at?: string | null;
+  last_test_status?: "success" | "failed" | string | null;
+  last_test_error?: string | null;
+  created_by_user_id: string;
+  updated_by_user_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DatabaseConnectionPayload {
+  name: string;
+  database_type: "sqlserver";
+  host: string;
+  port: number;
+  database_name: string;
+  username: string;
+  password?: string;
+  driver: string;
+  encrypt: "yes" | "no" | "true" | "false";
+  trust_server_certificate: "yes" | "no" | "true" | "false";
+  default_schema: string;
+  allowed_views: string[];
+}
+
+export interface DatabaseConnectionListResponse {
+  connections: DatabaseConnection[];
+}
+
+export interface DatabaseConnectionResponse {
+  connection: DatabaseConnection;
+}
+
+export interface DatabaseConnectionTestResponse {
+  status: "success" | "failed";
+  view_count?: number;
+  sample_views?: string[];
+  detail?: string;
+}
+
+export type OrganizationRole = "owner" | "admin" | "member";
+
+export interface OrganizationMember {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  email: string;
+  full_name?: string | null;
+  role: OrganizationRole;
+  created_at: string;
+}
+
+export interface OrganizationInvitation {
+  id: string;
+  organization_id: string;
+  email: string;
+  role: OrganizationRole;
+  status: "pending" | "accepted" | "revoked" | "expired";
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  invited_by_user_id: string;
+  accepted_by_user_id?: string | null;
+  created_at: string;
+  updated_at: string;
+  token?: string;
+  accept_path?: string;
+}

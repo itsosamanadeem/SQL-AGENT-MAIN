@@ -1,10 +1,12 @@
-import { DatabaseZap, MessageSquarePlus } from "lucide-react";
+import { DatabaseZap, MessageSquarePlus, PlugZap, Settings, Shield } from "lucide-react";
+import { NavLink } from "react-router-dom";
 import type { ChatSummary } from "../types/chat";
 
 interface SidebarProps {
   chats: ChatSummary[];
   activeChatId: string | null;
   isOpen: boolean;
+  userRole?: string | null;
   onClose: () => void;
   onNewChat: () => void;
   onSelectChat: (chatId: string) => void;
@@ -14,10 +16,14 @@ export function Sidebar({
   chats,
   activeChatId,
   isOpen,
+  userRole,
   onClose,
   onNewChat,
   onSelectChat,
 }: SidebarProps) {
+  const canManageDatabases = userRole === "owner" || userRole === "admin";
+  const canOpenAdmin = userRole === "owner" || userRole === "admin";
+
   return (
     <>
       <div
@@ -57,6 +63,22 @@ export function Sidebar({
           New Chat
         </button>
 
+        <nav className="mt-3 grid gap-2">
+          {canManageDatabases && (
+            <SidebarLink to="/database-connections" icon={<PlugZap className="h-4 w-4" />}>
+              Database Connections
+            </SidebarLink>
+          )}
+          <SidebarLink to="/settings" icon={<Settings className="h-4 w-4" />}>
+            Settings
+          </SidebarLink>
+          {canOpenAdmin && (
+            <SidebarLink to="/admin" icon={<Shield className="h-4 w-4" />}>
+              Admin
+            </SidebarLink>
+          )}
+        </nav>
+
         <section className="mt-7 flex min-h-0 flex-1 flex-col">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
@@ -94,5 +116,31 @@ export function Sidebar({
         </section>
       </aside>
     </>
+  );
+}
+
+function SidebarLink({
+  to,
+  icon,
+  children,
+}: {
+  to: string;
+  icon: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <NavLink
+      to={to}
+      className={({ isActive }) =>
+        `inline-flex h-11 items-center justify-center gap-2 rounded-2xl border px-4 text-sm font-semibold transition hover:-translate-y-0.5 ${
+          isActive
+            ? "border-[rgb(var(--border-strong))] bg-[rgb(var(--surface))] text-[rgb(var(--foreground))] shadow-sm"
+            : "border-[rgb(var(--border))] bg-transparent text-[rgb(var(--muted-strong))]"
+        }`
+      }
+    >
+      {icon}
+      {children}
+    </NavLink>
   );
 }

@@ -1,26 +1,64 @@
 import { LogOut, Menu, Moon, Search, Sun, UserCircle } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+} from "react-router-dom";
 import { AuthScreen } from "./components/AuthScreen";
 import { Composer } from "./components/Composer";
+import { DatabaseConnectionsDashboard } from "./components/DatabaseConnectionsDashboard";
 import { MessageBubble } from "./components/MessageBubble";
+import { OrganizationAdminDashboard } from "./components/OrganizationAdminDashboard";
 import { Sidebar } from "./components/Sidebar";
 import { TypingIndicator } from "./components/TypingIndicator";
-import { getChat, getCurrentUser, listChats, login, sendMessage, signup } from "./lib/api";
+import { acceptOrganizationInvitation, getChat, getCurrentUser, listChats, login, sendMessage, signup } from "./lib/api";
 import type { AuthSession, ChatMessage, ChatSummary } from "./types/chat";
 
 const AUTH_STORAGE_KEY = "sql-agent-auth-session";
 
+interface AuthState {
+  session: AuthSession | null;
+  isAuthLoading: boolean;
+  setAuthenticatedSession: (session: AuthSession) => void;
+  logout: () => void;
+}
+
+const AuthContext = createContext<AuthState | null>(null);
+
 export default function App() {
+  return (
+    <AuthProvider>
+      <Routes>
+        <Route path="/" element={<RootRedirect />} />
+        <Route path="/signin" element={<PublicAuthPage mode="login" />} />
+        <Route path="/signup" element={<PublicAuthPage mode="signup" />} />
+        <Route element={<RequireAuth />}>
+          <Route element={<AppShell />}>
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/database-connections" element={<RequireRole allowedRoles={["owner", "admin"]} />}>
+              <Route index element={<DatabaseConnectionsRoute />} />
+            </Route>
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/admin" element={<RequireRole allowedRoles={["owner", "admin"]} />}>
+              <Route index element={<AdminPage />} />
+            </Route>
+            <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
+          </Route>
+        </Route>
+        <Route path="*" element={<Navigate to="/chat" replace />} />
+      </Routes>
+    </AuthProvider>
+  );
+}
+
+function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(() => loadStoredSession());
   const [isAuthLoading, setIsAuthLoading] = useState(Boolean(loadStoredSession()));
-  const [chats, setChats] = useState<ChatSummary[]>([]);
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [input, setInput] = useState("");
-  const [isWaiting, setIsWaiting] = useState(false);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [isDark, setIsDark] = useState(() => localStorage.getItem("theme") === "dark");
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const storedSession = loadStoredSession();
@@ -42,25 +80,102 @@ export default function App() {
       .finally(() => setIsAuthLoading(false));
   }, []);
 
+  const value = useMemo<AuthState>(
+    () => ({
+      session,
+      isAuthLoading,
+      setAuthenticatedSession: (nextSession) => {
+        setSession(nextSession);
+        storeSession(nextSession);
+      },
+      logout: () => {
+        clearStoredSession();
+        setSession(null);
+      },
+    }),
+    [session, isAuthLoading],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+function useAuth() {
+  const context = useContext(AuthContext);
+  if (!context) {
+    throw new Error("useAuth must be used inside AuthProvider.");
+  }
+  return context;
+}
+
+function RootRedirect() {
+  const { session, isAuthLoading } = useAuth();
+  if (isAuthLoading) return <FullScreenSpinner />;
+  return <Navigate to={session ? "/chat" : "/signin"} replace />;
+}
+
+function PublicAuthPage({ mode }: { mode: "login" | "signup" }) {
+  const { session, isAuthLoading, setAuthenticatedSession } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  if (isAuthLoading) return <FullScreenSpinner />;
+  if (session) return <Navigate to="/chat" replace />;
+
+  return (
+    <AuthScreen
+      initialMode={mode}
+      onLogin={login}
+      onSignup={signup}
+      onAuthenticated={(nextSession) => {
+        setAuthenticatedSession(nextSession);
+        const redirectTo = typeof location.state === "object" && location.state && "from" in location.state
+          ? String(location.state.from)
+          : "/chat";
+        navigate(redirectTo, { replace: true });
+      }}
+    />
+  );
+}
+
+function RequireAuth() {
+  const { session, isAuthLoading } = useAuth();
+  const location = useLocation();
+  if (isAuthLoading) return <FullScreenSpinner />;
+  if (!session) {
+    return <Navigate to="/signin" replace state={{ from: location.pathname }} />;
+  }
+  return <Outlet />;
+}
+
+function RequireRole({ allowedRoles }: { allowedRoles: string[] }) {
+  const { session } = useAuth();
+  const role = session?.user.organization_role ?? "";
+  if (!allowedRoles.includes(role)) {
+    return <AccessDenied allowedRoles={allowedRoles} />;
+  }
+  return <Outlet />;
+}
+
+function AppShell() {
+  const { session, logout } = useAuth();
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isDark, setIsDark] = useState(() => localStorage.getItem("theme") === "dark");
+  const navigate = useNavigate();
+  const location = useLocation();
+
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
     localStorage.setItem("theme", isDark ? "dark" : "light");
   }, [isDark]);
 
   useEffect(() => {
-    if (!session) {
-      setChats([]);
-      return;
-    }
-    refreshChats(session.access_token);
+    if (!session) return;
+    listChats(session.access_token)
+      .then((response) => setChats(response.chats))
+      .catch(() => setChats([]));
   }, [session]);
-
-  useEffect(() => {
-    scrollRef.current?.scrollTo({
-      top: scrollRef.current.scrollHeight,
-      behavior: "smooth",
-    });
-  }, [messages, isWaiting]);
 
   useEffect(() => {
     function handleShortcuts(event: KeyboardEvent) {
@@ -74,10 +189,18 @@ export default function App() {
 
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        startNewChat();
+        setActiveChatId(null);
+        navigate("/chat");
+        setIsSidebarOpen(false);
       }
 
-      if (!isTyping && event.key === "/") {
+      if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+        event.preventDefault();
+        navigate("/database-connections");
+        setIsSidebarOpen(false);
+      }
+
+      if (!isTyping && event.key === "/" && location.pathname === "/chat") {
         event.preventDefault();
         document.querySelector<HTMLTextAreaElement>("#composer")?.focus();
       }
@@ -89,34 +212,139 @@ export default function App() {
 
     document.addEventListener("keydown", handleShortcuts);
     return () => document.removeEventListener("keydown", handleShortcuts);
-  }, []);
+  }, [location.pathname, navigate]);
 
-  async function refreshChats(token = session?.access_token) {
-    if (!token) return;
-    try {
-      const response = await listChats(token);
-      setChats(response.chats);
-    } catch {
-      setChats([]);
-    }
+  if (!session) return null;
+
+  function refreshChats() {
+    if (!session) return;
+    listChats(session.access_token)
+      .then((response) => setChats(response.chats))
+      .catch(() => setChats([]));
   }
 
-  function startNewChat() {
-    if (isWaiting) return;
+  function handleNewChat() {
     setActiveChatId(null);
-    setMessages([]);
-    setInput("");
+    navigate("/chat");
     setIsSidebarOpen(false);
   }
 
+  function handleSelectChat(chatId: string) {
+    setActiveChatId(chatId);
+    navigate("/chat", { state: { chatId } });
+    setIsSidebarOpen(false);
+  }
+
+  const title = pageTitle(location.pathname, activeChatId);
+
+  return (
+    <div className="min-h-screen bg-[rgb(var(--background))] text-[rgb(var(--foreground))]">
+      <div className="grid min-h-screen lg:grid-cols-[20rem_minmax(0,1fr)]">
+        <Sidebar
+          chats={chats}
+          activeChatId={activeChatId}
+          isOpen={isSidebarOpen}
+          userRole={session.user.organization_role}
+          onClose={() => setIsSidebarOpen(false)}
+          onNewChat={handleNewChat}
+          onSelectChat={handleSelectChat}
+        />
+
+        <main className="flex min-w-0 flex-col">
+          <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-[rgb(var(--border))] bg-[rgb(var(--surface-glass))] px-4 backdrop-blur-xl sm:px-6 lg:px-10">
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setIsSidebarOpen(true)}
+                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] lg:hidden"
+                aria-label="Open sidebar"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
+                  Assistant
+                </p>
+                <h2 className="text-base font-semibold sm:text-lg">{title}</h2>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="hidden h-10 items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 text-sm text-[rgb(var(--muted))] shadow-sm sm:flex">
+                <Search className="h-4 w-4" />
+                <span>Search later</span>
+              </div>
+              <div className="hidden items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm shadow-sm md:flex">
+                <UserCircle className="h-4 w-4 text-[rgb(var(--muted))]" />
+                <span className="max-w-44 truncate">{session.user.email}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  logout();
+                  navigate("/signin", { replace: true });
+                }}
+                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] shadow-sm"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsDark((value) => !value)}
+                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] shadow-sm"
+                aria-label="Toggle dark mode"
+              >
+                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            </div>
+          </header>
+
+          <Outlet context={{ activeChatId, setActiveChatId, refreshChats }} />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function ChatPage() {
+  const { session } = useAuth();
+  const { activeChatId, setActiveChatId, refreshChats } = useShellContext();
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [isWaiting, setIsWaiting] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const location = useLocation();
+
+  useEffect(() => {
+    const chatId = typeof location.state === "object" && location.state && "chatId" in location.state
+      ? String(location.state.chatId)
+      : null;
+    if (!chatId || !session) return;
+    loadChat(chatId);
+  }, [location.state, session]);
+
+  useEffect(() => {
+    if (!activeChatId) {
+      setMessages([]);
+    }
+  }, [activeChatId]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({
+      top: scrollRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [messages, isWaiting]);
+
+  if (!session) return null;
+
   async function loadChat(chatId: string) {
     if (isWaiting || !session) return;
-
     try {
       const response = await getChat(chatId, session.access_token);
       setActiveChatId(response.chat.id);
       setMessages(response.messages);
-      setIsSidebarOpen(false);
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Could not load chat.";
       setMessages((current) => [
@@ -141,7 +369,7 @@ export default function App() {
       }
       const answer = response.answer || findAssistantAnswer(response.messages) || "The backend returned an empty answer.";
       await streamAssistantAnswer(answer);
-      await refreshChats(session.access_token);
+      refreshChats();
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Unknown error";
       setMessages((current) => [
@@ -151,32 +379,6 @@ export default function App() {
     } finally {
       setIsWaiting(false);
     }
-  }
-
-  function handleAuthenticated(nextSession: AuthSession) {
-    setSession(nextSession);
-    storeSession(nextSession);
-  }
-
-  function handleLogout() {
-    clearStoredSession();
-    setSession(null);
-    setChats([]);
-    setActiveChatId(null);
-    setMessages([]);
-    setInput("");
-  }
-
-  if (isAuthLoading) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-[rgb(var(--background))]">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-[rgb(var(--border-strong))] border-t-[rgb(var(--primary))]" />
-      </div>
-    );
-  }
-
-  if (!session) {
-    return <AuthScreen onLogin={login} onSignup={signup} onAuthenticated={handleAuthenticated} />;
   }
 
   async function streamAssistantAnswer(content: string) {
@@ -195,106 +397,120 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[rgb(var(--background))] text-[rgb(var(--foreground))]">
-      <div className="grid min-h-screen lg:grid-cols-[20rem_minmax(0,1fr)]">
-        <Sidebar
-          chats={chats}
-          activeChatId={activeChatId}
-          isOpen={isSidebarOpen}
-          onClose={() => setIsSidebarOpen(false)}
-          onNewChat={startNewChat}
-          onSelectChat={loadChat}
-        />
-
-        <main className="flex min-w-0 flex-col">
-          <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-[rgb(var(--border))] bg-[rgb(var(--surface-glass))] px-4 backdrop-blur-xl sm:px-6 lg:px-10">
-            <div className="flex min-w-0 items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsSidebarOpen(true)}
-                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] lg:hidden"
-                aria-label="Open sidebar"
-              >
-                <Menu className="h-5 w-5" />
-              </button>
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
-                  Assistant
-                </p>
-                <h2 className="text-base font-semibold sm:text-lg">
-                  {activeChatId ? "Active conversation" : "New chat"}
-                </h2>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="hidden h-10 items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 text-sm text-[rgb(var(--muted))] shadow-sm sm:flex">
-                <Search className="h-4 w-4" />
-                <span>Search later</span>
-              </div>
-              <div className="hidden items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-3 py-2 text-sm shadow-sm md:flex">
-                <UserCircle className="h-4 w-4 text-[rgb(var(--muted))]" />
-                <span className="max-w-44 truncate">{session.user.email}</span>
-              </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] shadow-sm"
-                aria-label="Sign out"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsDark((value) => !value)}
-                className="grid h-10 w-10 place-items-center rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] text-[rgb(var(--muted))] shadow-sm"
-                aria-label="Toggle dark mode"
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
-            </div>
-          </header>
-
-          <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
-            {messages.length === 0 && !isWaiting ? (
-              <EmptyState onPrompt={setInput} />
-            ) : (
-              <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-8 sm:px-6 lg:px-10">
-                {messages.map((message) => (
-                  <MessageBubble key={message.id} message={message} />
-                ))}
-                {isWaiting && <TypingIndicator />}
-              </div>
-            )}
+    <>
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
+        {messages.length === 0 && !isWaiting ? (
+          <EmptyState onPrompt={setInput} />
+        ) : (
+          <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-4 py-8 sm:px-6 lg:px-10">
+            {messages.map((message) => (
+              <MessageBubble key={message.id} message={message} />
+            ))}
+            {isWaiting && <TypingIndicator />}
           </div>
-
-          <Composer
-            value={input}
-            disabled={isWaiting}
-            onChange={setInput}
-            onSubmit={handleSubmit}
-          />
-        </main>
+        )}
       </div>
-    </div>
+
+      <Composer value={input} disabled={isWaiting} onChange={setInput} onSubmit={handleSubmit} />
+    </>
   );
 }
 
-function loadStoredSession(): AuthSession | null {
-  try {
-    const rawValue = localStorage.getItem(AUTH_STORAGE_KEY);
-    return rawValue ? (JSON.parse(rawValue) as AuthSession) : null;
-  } catch {
-    return null;
-  }
+function DatabaseConnectionsRoute() {
+  const { session } = useAuth();
+  if (!session) return null;
+  return <DatabaseConnectionsDashboard token={session.access_token} user={session.user} />;
 }
 
-function storeSession(session: AuthSession) {
-  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+function SettingsPage() {
+  return (
+    <section className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-10">
+        <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-6 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">User settings</p>
+          <h2 className="mt-2 text-2xl font-semibold">Preferences</h2>
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-[rgb(var(--muted-strong))]">
+            Theme controls are already available in the header. This page is ready for font scale, color theme,
+            notification, and account preferences.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
 }
 
-function clearStoredSession() {
-  localStorage.removeItem(AUTH_STORAGE_KEY);
+function AdminPage() {
+  const { session } = useAuth();
+  if (!session) return null;
+  return <OrganizationAdminDashboard token={session.access_token} user={session.user} />;
+}
+
+function AcceptInvitationPage() {
+  const { session, setAuthenticatedSession } = useAuth();
+  const [status, setStatus] = useState<"loading" | "success" | "failed">("loading");
+  const [message, setMessage] = useState("Accepting invitation...");
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const token = new URLSearchParams(location.search).get("token");
+    if (!session || !token) {
+      setStatus("failed");
+      setMessage("Invitation token is missing.");
+      return;
+    }
+
+    acceptOrganizationInvitation(session.access_token, token)
+      .then(() => getCurrentUser(session.access_token))
+      .then((user) => {
+        setAuthenticatedSession({ ...session, user });
+        setStatus("success");
+        setMessage("Invitation accepted.");
+        window.setTimeout(() => navigate("/chat", { replace: true }), 900);
+      })
+      .catch((error) => {
+        setStatus("failed");
+        setMessage(error instanceof Error ? error.message : "Could not accept invitation.");
+      });
+  }, [location.search, navigate, session, setAuthenticatedSession]);
+
+  return (
+    <section className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto grid min-h-[calc(100vh-8rem)] w-full max-w-3xl place-items-center px-4 py-8 text-center">
+        <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-8 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">Invitation</p>
+          <h2 className="mt-3 text-2xl font-semibold">{message}</h2>
+          {status === "loading" && (
+            <div className="mx-auto mt-5 h-8 w-8 animate-spin rounded-full border-2 border-[rgb(var(--border-strong))] border-t-[rgb(var(--primary))]" />
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AccessDenied({ allowedRoles }: { allowedRoles: string[] }) {
+  return (
+    <section className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto grid min-h-[calc(100vh-8rem)] w-full max-w-3xl place-items-center px-4 py-8 text-center">
+        <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-8 shadow-sm">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">Access restricted</p>
+          <h2 className="mt-3 text-2xl font-semibold">You do not have access to this page.</h2>
+          <p className="mt-3 text-sm leading-6 text-[rgb(var(--muted-strong))]">
+            Required role: {allowedRoles.join(" or ")}.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function FullScreenSpinner() {
+  return (
+    <div className="grid min-h-screen place-items-center bg-[rgb(var(--background))]">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-[rgb(var(--border-strong))] border-t-[rgb(var(--primary))]" />
+    </div>
+  );
 }
 
 function EmptyState({ onPrompt }: { onPrompt: (prompt: string) => void }) {
@@ -337,6 +553,41 @@ function EmptyState({ onPrompt }: { onPrompt: (prompt: string) => void }) {
       </div>
     </section>
   );
+}
+
+interface ShellOutletContext {
+  activeChatId: string | null;
+  setActiveChatId: (chatId: string | null) => void;
+  refreshChats: () => void;
+}
+
+function useShellContext() {
+  return useOutletContext<ShellOutletContext>();
+}
+
+function pageTitle(pathname: string, activeChatId: string | null) {
+  if (pathname === "/database-connections") return "Database connections";
+  if (pathname === "/settings") return "Settings";
+  if (pathname === "/admin") return "Admin";
+  if (pathname === "/invitations/accept") return "Invitation";
+  return activeChatId ? "Active conversation" : "New chat";
+}
+
+function loadStoredSession(): AuthSession | null {
+  try {
+    const rawValue = localStorage.getItem(AUTH_STORAGE_KEY);
+    return rawValue ? (JSON.parse(rawValue) as AuthSession) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeSession(session: AuthSession) {
+  localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+}
+
+function clearStoredSession() {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
 }
 
 function localMessage(role: "user" | "assistant", content: string): ChatMessage {

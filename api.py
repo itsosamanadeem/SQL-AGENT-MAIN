@@ -14,10 +14,14 @@ try:
     from .agent import create_database_agent
     from .auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from .chat_history import ChatStore
+    from .database_connections import DatabaseConnectionStore
+    from .organization_members import OrganizationMemberStore
 except ImportError:
     from agent import create_database_agent
     from auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from chat_history import ChatStore
+    from database_connections import DatabaseConnectionStore
+    from organization_members import OrganizationMemberStore
 
 load_dotenv()
 
@@ -44,6 +48,50 @@ class SignupRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str = Field(min_length=1)
+
+
+class DatabaseConnectionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    database_type: str = "sqlserver"
+    host: str = Field(min_length=1, max_length=255)
+    port: int = Field(default=1433, ge=1, le=65535)
+    database_name: str = Field(min_length=1, max_length=160)
+    username: str = Field(min_length=1, max_length=160)
+    password: str = Field(min_length=1, max_length=2048)
+    driver: str = "ODBC Driver 18 for SQL Server"
+    encrypt: str = "yes"
+    trust_server_certificate: str = "no"
+    default_schema: str = "dbo"
+    allowed_views: list[str] = Field(default_factory=list)
+
+
+class DatabaseConnectionUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    database_type: str | None = None
+    host: str | None = Field(default=None, min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    database_name: str | None = Field(default=None, min_length=1, max_length=160)
+    username: str | None = Field(default=None, min_length=1, max_length=160)
+    password: str | None = Field(default=None, min_length=1, max_length=2048)
+    driver: str | None = None
+    encrypt: str | None = None
+    trust_server_certificate: str | None = None
+    default_schema: str | None = None
+    allowed_views: list[str] | None = None
+
+
+class InvitationCreateRequest(BaseModel):
+    email: str
+    role: str = "member"
+    expires_in_days: int = Field(default=7, ge=1, le=30)
+
+
+class InvitationAcceptRequest(BaseModel):
+    token: str = Field(min_length=16)
+
+
+class MemberRoleUpdateRequest(BaseModel):
+    role: str
 
 
 class TokenResponse(BaseModel):
@@ -84,6 +132,10 @@ async def lifespan(app: FastAPI):
     app.state.auth_store.setup()
     app.state.chat_store = ChatStore()
     app.state.chat_store.setup()
+    app.state.database_connection_store = DatabaseConnectionStore()
+    app.state.database_connection_store.setup()
+    app.state.organization_member_store = OrganizationMemberStore()
+    app.state.organization_member_store.setup()
     app.state.agent = create_database_agent()
     yield
 
@@ -100,6 +152,13 @@ if (FRONTEND_DIST / "assets").exists():
 
 
 @app.get("/", include_in_schema=False)
+@app.get("/signin", include_in_schema=False)
+@app.get("/signup", include_in_schema=False)
+@app.get("/chat", include_in_schema=False)
+@app.get("/database-connections", include_in_schema=False)
+@app.get("/settings", include_in_schema=False)
+@app.get("/admin", include_in_schema=False)
+@app.get("/invitations/accept", include_in_schema=False)
 @app.get("/query-bot", include_in_schema=False)
 @app.get("/query-bot/", include_in_schema=False)
 def serve_index():
@@ -156,6 +215,149 @@ def require_organization(auth: AuthContext) -> str:
     if not auth.organization_id:
         raise HTTPException(status_code=403, detail="Create or join an organization before using chats.")
     return auth.organization_id
+
+
+def request_payload(model: BaseModel, exclude_unset: bool = False) -> dict[str, Any]:
+    return model.dict(exclude_unset=exclude_unset)
+
+
+@app.get("/api/organization/members")
+@app.get("/query-bot/api/organization/members")
+def list_organization_members(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    return {"members": request.app.state.organization_member_store.list_members(auth)}
+
+
+@app.patch("/api/organization/members/{member_id}")
+@app.patch("/query-bot/api/organization/members/{member_id}")
+def update_organization_member_role(
+    request: Request,
+    member_id: str,
+    payload: MemberRoleUpdateRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    member = request.app.state.organization_member_store.update_member_role(auth, member_id, payload.role)
+    return {"member": member}
+
+
+@app.delete("/api/organization/members/{member_id}")
+@app.delete("/query-bot/api/organization/members/{member_id}")
+def remove_organization_member(
+    request: Request,
+    member_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.organization_member_store.remove_member(auth, member_id)
+
+
+@app.get("/api/organization/invitations")
+@app.get("/query-bot/api/organization/invitations")
+def list_organization_invitations(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    return {"invitations": request.app.state.organization_member_store.list_invitations(auth)}
+
+
+@app.post("/api/organization/invitations")
+@app.post("/query-bot/api/organization/invitations")
+def create_organization_invitation(
+    request: Request,
+    payload: InvitationCreateRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    invitation = request.app.state.organization_member_store.create_invitation(
+        auth,
+        email=payload.email,
+        role=payload.role,
+        expires_in_days=payload.expires_in_days,
+    )
+    return {"invitation": invitation}
+
+
+@app.post("/api/organization/invitations/{invitation_id}/revoke")
+@app.post("/query-bot/api/organization/invitations/{invitation_id}/revoke")
+def revoke_organization_invitation(
+    request: Request,
+    invitation_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.organization_member_store.revoke_invitation(auth, invitation_id)
+
+
+@app.post("/api/invitations/accept")
+@app.post("/query-bot/api/invitations/accept")
+def accept_invitation(
+    request: Request,
+    payload: InvitationAcceptRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.organization_member_store.accept_invitation(auth, payload.token)
+
+
+@app.get("/api/database-connections")
+@app.get("/query-bot/api/database-connections")
+def list_database_connections(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    return {
+        "connections": request.app.state.database_connection_store.list_connections(auth),
+    }
+
+
+@app.post("/api/database-connections")
+@app.post("/query-bot/api/database-connections")
+def create_database_connection(
+    request: Request,
+    payload: DatabaseConnectionRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    connection = request.app.state.database_connection_store.create_connection(
+        auth,
+        request_payload(payload),
+    )
+    return {"connection": connection}
+
+
+@app.get("/api/database-connections/{connection_id}")
+@app.get("/query-bot/api/database-connections/{connection_id}")
+def get_database_connection(
+    request: Request,
+    connection_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    connection = request.app.state.database_connection_store.get_connection(auth, connection_id)
+    return {"connection": connection}
+
+
+@app.patch("/api/database-connections/{connection_id}")
+@app.patch("/query-bot/api/database-connections/{connection_id}")
+def update_database_connection(
+    request: Request,
+    connection_id: str,
+    payload: DatabaseConnectionUpdateRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    connection = request.app.state.database_connection_store.update_connection(
+        auth,
+        connection_id,
+        request_payload(payload, exclude_unset=True),
+    )
+    return {"connection": connection}
+
+
+@app.delete("/api/database-connections/{connection_id}")
+@app.delete("/query-bot/api/database-connections/{connection_id}")
+def delete_database_connection(
+    request: Request,
+    connection_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.database_connection_store.delete_connection(auth, connection_id)
+
+
+@app.post("/api/database-connections/{connection_id}/test")
+@app.post("/query-bot/api/database-connections/{connection_id}/test")
+def test_database_connection(
+    request: Request,
+    connection_id: str,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.database_connection_store.test_connection(auth, connection_id)
 
 
 @app.get("/api/chats")

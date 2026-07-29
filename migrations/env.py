@@ -10,6 +10,8 @@ from connector import Base, build_postgres_db_uri
 # Import models so SQLAlchemy metadata is complete for autogenerate.
 import auth  # noqa: F401
 import chat_history  # noqa: F401
+import database_connections  # noqa: F401
+import organization_members  # noqa: F401
 
 config = context.config
 

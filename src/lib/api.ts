@@ -4,6 +4,13 @@ import type {
   ChatDetailResponse,
   ChatListResponse,
   ChatResponse,
+  DatabaseConnectionListResponse,
+  DatabaseConnectionPayload,
+  DatabaseConnectionResponse,
+  DatabaseConnectionTestResponse,
+  OrganizationInvitation,
+  OrganizationMember,
+  OrganizationRole,
 } from "../types/chat";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -81,6 +88,115 @@ export function signup(payload: {
 export function getCurrentUser(token: string): Promise<AuthUser> {
   return requestJSON<AuthUser>("/api/me", {
     headers: buildHeaders({ token }),
+  });
+}
+
+export function listDatabaseConnections(token: string): Promise<DatabaseConnectionListResponse> {
+  return requestJSON<DatabaseConnectionListResponse>("/api/database-connections", {
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function createDatabaseConnection(
+  token: string,
+  payload: DatabaseConnectionPayload,
+): Promise<DatabaseConnectionResponse> {
+  return requestJSON<DatabaseConnectionResponse>("/api/database-connections", {
+    method: "POST",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDatabaseConnection(
+  token: string,
+  connectionId: string,
+  payload: Partial<DatabaseConnectionPayload>,
+): Promise<DatabaseConnectionResponse> {
+  return requestJSON<DatabaseConnectionResponse>(`/api/database-connections/${encodeURIComponent(connectionId)}`, {
+    method: "PATCH",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDatabaseConnection(token: string, connectionId: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJSON<{ deleted: boolean; id: string }>(`/api/database-connections/${encodeURIComponent(connectionId)}`, {
+    method: "DELETE",
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function testDatabaseConnection(
+  token: string,
+  connectionId: string,
+): Promise<DatabaseConnectionTestResponse> {
+  return requestJSON<DatabaseConnectionTestResponse>(
+    `/api/database-connections/${encodeURIComponent(connectionId)}/test`,
+    {
+      method: "POST",
+      headers: buildHeaders({ token }),
+    },
+  );
+}
+
+export function listOrganizationMembers(token: string): Promise<{ members: OrganizationMember[] }> {
+  return requestJSON<{ members: OrganizationMember[] }>("/api/organization/members", {
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function updateOrganizationMemberRole(
+  token: string,
+  memberId: string,
+  role: OrganizationRole,
+): Promise<{ member: OrganizationMember }> {
+  return requestJSON<{ member: OrganizationMember }>(`/api/organization/members/${encodeURIComponent(memberId)}`, {
+    method: "PATCH",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify({ role }),
+  });
+}
+
+export function removeOrganizationMember(token: string, memberId: string): Promise<{ removed: boolean; id: string }> {
+  return requestJSON<{ removed: boolean; id: string }>(`/api/organization/members/${encodeURIComponent(memberId)}`, {
+    method: "DELETE",
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function listOrganizationInvitations(token: string): Promise<{ invitations: OrganizationInvitation[] }> {
+  return requestJSON<{ invitations: OrganizationInvitation[] }>("/api/organization/invitations", {
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function createOrganizationInvitation(
+  token: string,
+  payload: { email: string; role: OrganizationRole; expires_in_days: number },
+): Promise<{ invitation: OrganizationInvitation }> {
+  return requestJSON<{ invitation: OrganizationInvitation }>("/api/organization/invitations", {
+    method: "POST",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function revokeOrganizationInvitation(token: string, invitationId: string): Promise<{ revoked: boolean; id: string }> {
+  return requestJSON<{ revoked: boolean; id: string }>(
+    `/api/organization/invitations/${encodeURIComponent(invitationId)}/revoke`,
+    {
+      method: "POST",
+      headers: buildHeaders({ token }),
+    },
+  );
+}
+
+export function acceptOrganizationInvitation(token: string, inviteToken: string): Promise<{ accepted: boolean; membership: OrganizationMember }> {
+  return requestJSON<{ accepted: boolean; membership: OrganizationMember }>("/api/invitations/accept", {
+    method: "POST",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify({ token: inviteToken }),
   });
 }
 

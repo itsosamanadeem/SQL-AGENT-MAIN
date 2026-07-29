@@ -3,6 +3,7 @@ import { FormEvent, ReactNode, useState } from "react";
 import type { AuthSession } from "../types/chat";
 
 interface AuthScreenProps {
+  initialMode?: AuthMode;
   onLogin: (email: string, password: string) => Promise<AuthSession>;
   onSignup: (payload: {
     email: string;
@@ -15,8 +16,8 @@ interface AuthScreenProps {
 
 type AuthMode = "login" | "signup";
 
-export function AuthScreen({ onLogin, onSignup, onAuthenticated }: AuthScreenProps) {
-  const [mode, setMode] = useState<AuthMode>("login");
+export function AuthScreen({ initialMode = "login", onLogin, onSignup, onAuthenticated }: AuthScreenProps) {
+  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
