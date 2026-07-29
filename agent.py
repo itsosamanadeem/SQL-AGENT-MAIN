@@ -240,6 +240,10 @@ IMPORTANT
 ******************
 - you MUST user ItemName in the answer when asking about products.
 - ALWAYS use DISTINCT.
+- ALWAYS show revenue in PKR until asked explicitly for another currency
+- ALWAYS answer in English.
+- ALWAYS use ProductLayer1 when asked about product.
+- ALWAYS use ProductLayer2 when asked about product subcategory.
 """.format(
     dialect="mssql",
     top_k=5,
