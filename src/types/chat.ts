@@ -44,6 +44,14 @@ export interface AuthSession {
   user: AuthUser;
 }
 
+export interface SignupPayload {
+  email: string;
+  password: string;
+  full_name?: string;
+  organization_name?: string;
+  invitation_token?: string;
+}
+
 export interface DatabaseConnection {
   id: string;
   organization_id: string;
@@ -125,4 +133,11 @@ export interface OrganizationInvitation {
   updated_at: string;
   token?: string;
   accept_path?: string;
+}
+
+export interface InvitationPreview {
+  email: string;
+  role: OrganizationRole;
+  expires_at: string;
+  account_exists: boolean;
 }

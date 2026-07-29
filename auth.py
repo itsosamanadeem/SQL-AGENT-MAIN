@@ -117,6 +117,8 @@ class AuthStore:
         password: str,
         full_name: str | None = None,
         organization_name: str | None = None,
+        invited_organization_id: str | None = None,
+        invited_role: str | None = None,
     ) -> AuthContext:
         normalized_email = normalize_email(email)
         validate_password(password)
@@ -139,18 +141,23 @@ class AuthStore:
             session.add(user)
             session.flush()
 
-            organization = Organization(
-                id=str(uuid4()),
-                name=clean_name(organization_name) or default_organization_name(normalized_email),
-                created_by_user_id=user_id,
-            )
-            session.add(organization)
-            session.flush()
+            organization_id = invited_organization_id
+            role = invited_role or "owner"
+
+            if not organization_id:
+                organization = Organization(
+                    id=str(uuid4()),
+                    name=clean_name(organization_name) or default_organization_name(normalized_email),
+                    created_by_user_id=user_id,
+                )
+                session.add(organization)
+                session.flush()
+                organization_id = organization.id
 
             membership = OrganizationMember(
                 user_id=user_id,
-                organization_id=organization.id,
-                role="owner",
+                organization_id=organization_id,
+                role=role,
             )
             session.add(membership)
 
@@ -195,12 +202,34 @@ class AuthStore:
             membership = self._primary_membership(session, user.id)
             return self._context_from_user(user, membership)
 
+    def get_user_context_for_organization(self, user_id: str, organization_id: str) -> AuthContext:
+        with self.session_factory() as session:
+            user = session.get(UserAccount, user_id)
+            if not user or not user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="User no longer exists or is disabled.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            membership = session.scalar(
+                select(OrganizationMember).where(
+                    OrganizationMember.user_id == user_id,
+                    OrganizationMember.organization_id == organization_id,
+                )
+            )
+            if not membership:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You no longer have access to this organization.",
+                )
+            return self._context_from_user(user, membership)
+
     @staticmethod
     def _primary_membership(session, user_id: str) -> OrganizationMember | None:
         return session.scalar(
             select(OrganizationMember)
             .where(OrganizationMember.user_id == user_id)
-            .order_by(OrganizationMember.created_at.asc())
+            .order_by(OrganizationMember.created_at.desc())
         )
 
     @staticmethod
@@ -277,7 +306,11 @@ async def get_current_auth(
         )
 
     auth_store: AuthStore = request.app.state.auth_store
-    auth = auth_store.get_user_context(user_id)
+    token_organization_id = claims.get("organization_id")
+    if isinstance(token_organization_id, str) and token_organization_id:
+        auth = auth_store.get_user_context_for_organization(user_id, token_organization_id)
+    else:
+        auth = auth_store.get_user_context(user_id)
     request.state.auth = AuthContext(
         user_id=auth.user_id,
         email=auth.email,

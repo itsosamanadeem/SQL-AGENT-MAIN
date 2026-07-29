@@ -1,4 +1,4 @@
-import { LogOut, Menu, Moon, Search, Sun, UserCircle } from "lucide-react";
+import { CheckCircle2, LogOut, Menu, Moon, Search, Sun, UserCircle } from "lucide-react";
 import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Navigate,
@@ -16,8 +16,8 @@ import { MessageBubble } from "./components/MessageBubble";
 import { OrganizationAdminDashboard } from "./components/OrganizationAdminDashboard";
 import { Sidebar } from "./components/Sidebar";
 import { TypingIndicator } from "./components/TypingIndicator";
-import { acceptOrganizationInvitation, getChat, getCurrentUser, listChats, login, sendMessage, signup } from "./lib/api";
-import type { AuthSession, ChatMessage, ChatSummary } from "./types/chat";
+import { acceptOrganizationInvitation, getChat, getCurrentUser, listChats, login, previewOrganizationInvitation, sendMessage, signup } from "./lib/api";
+import type { AuthSession, ChatMessage, ChatSummary, InvitationPreview } from "./types/chat";
 
 const AUTH_STORAGE_KEY = "sql-agent-auth-session";
 
@@ -37,6 +37,7 @@ export default function App() {
         <Route path="/" element={<RootRedirect />} />
         <Route path="/signin" element={<PublicAuthPage mode="login" />} />
         <Route path="/signup" element={<PublicAuthPage mode="signup" />} />
+        <Route path="/invitations/accept" element={<InvitationOnboardingPage />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppShell />}>
             <Route path="/chat" element={<ChatPage />} />
@@ -47,7 +48,6 @@ export default function App() {
             <Route path="/admin" element={<RequireRole allowedRoles={["owner", "admin"]} />}>
               <Route index element={<AdminPage />} />
             </Route>
-            <Route path="/invitations/accept" element={<AcceptInvitationPage />} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/chat" replace />} />
@@ -121,17 +121,20 @@ function PublicAuthPage({ mode }: { mode: "login" | "signup" }) {
   if (isAuthLoading) return <FullScreenSpinner />;
   if (session) return <Navigate to="/chat" replace />;
 
+  const redirectTo = typeof location.state === "object" && location.state && "from" in location.state
+    ? String(location.state.from)
+    : "/chat";
+  const invitationToken = new URLSearchParams(redirectTo.split("?", 2)[1] ?? location.search).get("token");
+
   return (
     <AuthScreen
       initialMode={mode}
+      invitationToken={invitationToken}
       onLogin={login}
       onSignup={signup}
-      onAuthenticated={(nextSession) => {
+      onAuthenticated={(nextSession, authMode) => {
         setAuthenticatedSession(nextSession);
-        const redirectTo = typeof location.state === "object" && location.state && "from" in location.state
-          ? String(location.state.from)
-          : "/chat";
-        navigate(redirectTo, { replace: true });
+        navigate(invitationToken && authMode === "signup" ? "/chat" : redirectTo, { replace: true });
       }}
     />
   );
@@ -142,7 +145,7 @@ function RequireAuth() {
   const location = useLocation();
   if (isAuthLoading) return <FullScreenSpinner />;
   if (!session) {
-    return <Navigate to="/signin" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/signin" replace state={{ from: `${location.pathname}${location.search}` }} />;
   }
   return <Outlet />;
 }
@@ -445,47 +448,207 @@ function AdminPage() {
   return <OrganizationAdminDashboard token={session.access_token} user={session.user} />;
 }
 
-function AcceptInvitationPage() {
+function InvitationOnboardingPage() {
   const { session, setAuthenticatedSession } = useAuth();
-  const [status, setStatus] = useState<"loading" | "success" | "failed">("loading");
-  const [message, setMessage] = useState("Accepting invitation...");
+  const [preview, setPreview] = useState<InvitationPreview | null>(null);
+  const [fullName, setFullName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [status, setStatus] = useState<"loading" | "ready" | "success" | "failed">("loading");
+  const [message, setMessage] = useState("Loading invitation...");
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
+  const inviteToken = new URLSearchParams(location.search).get("token");
 
   useEffect(() => {
-    const token = new URLSearchParams(location.search).get("token");
-    if (!session || !token) {
+    if (!inviteToken) {
       setStatus("failed");
       setMessage("Invitation token is missing.");
       return;
     }
 
-    acceptOrganizationInvitation(session.access_token, token)
-      .then(() => getCurrentUser(session.access_token))
-      .then((user) => {
-        setAuthenticatedSession({ ...session, user });
-        setStatus("success");
-        setMessage("Invitation accepted.");
-        window.setTimeout(() => navigate("/chat", { replace: true }), 900);
+    previewOrganizationInvitation(inviteToken)
+      .then((response) => {
+        setPreview(response.invitation);
+        setStatus("ready");
+        setMessage("");
       })
       .catch((error) => {
         setStatus("failed");
-        setMessage(error instanceof Error ? error.message : "Could not accept invitation.");
+        setMessage(error instanceof Error ? error.message : "Could not load invitation.");
       });
-  }, [location.search, navigate, session, setAuthenticatedSession]);
+  }, [inviteToken]);
+
+  async function handleCreatePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!preview || !inviteToken || isSubmitting) return;
+    if (password !== confirmPassword) {
+      setStatus("failed");
+      setMessage("Passwords do not match.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    setStatus("ready");
+    setMessage("");
+    try {
+      const nextSession = await signup({
+        email: preview.email,
+        password,
+        full_name: fullName,
+        invitation_token: inviteToken,
+      });
+      setAuthenticatedSession(nextSession);
+      setStatus("success");
+      setMessage("Password created. Signing you in...");
+      window.setTimeout(() => navigate("/chat", { replace: true }), 900);
+    } catch (error) {
+      setStatus("failed");
+      setMessage(error instanceof Error ? error.message : "Could not create your account.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleAcceptExistingAccount() {
+    if (!session || !inviteToken || isSubmitting) return;
+    setIsSubmitting(true);
+    setMessage("");
+    try {
+      const acceptedSession = await acceptOrganizationInvitation(session.access_token, inviteToken);
+      setAuthenticatedSession(acceptedSession);
+      setStatus("success");
+      setMessage("Invitation accepted.");
+      window.setTimeout(() => navigate("/chat", { replace: true }), 900);
+    } catch (error) {
+      setStatus("failed");
+      setMessage(error instanceof Error ? error.message : "Could not accept invitation.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  if (status === "loading") {
+    return <FullScreenSpinner />;
+  }
 
   return (
-    <section className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto grid min-h-[calc(100vh-8rem)] w-full max-w-3xl place-items-center px-4 py-8 text-center">
-        <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-8 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">Invitation</p>
-          <h2 className="mt-3 text-2xl font-semibold">{message}</h2>
-          {status === "loading" && (
-            <div className="mx-auto mt-5 h-8 w-8 animate-spin rounded-full border-2 border-[rgb(var(--border-strong))] border-t-[rgb(var(--primary))]" />
+    <main className="grid min-h-screen place-items-center bg-[rgb(var(--background))] px-4 py-10 text-[rgb(var(--foreground))]">
+      <section className="w-full max-w-xl rounded-[2rem] border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-6 shadow-panel sm:p-8">
+        <div className="mx-auto mb-6 grid h-14 w-14 place-items-center rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 text-white shadow-lg shadow-blue-600/20">
+          <CheckCircle2 className="h-7 w-7" />
+        </div>
+        <div className="text-center">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
+            Workspace invitation
+          </p>
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight">Create your password</h1>
+          {preview && (
+            <p className="mt-3 text-sm leading-6 text-[rgb(var(--muted-strong))]">
+              You were invited as <strong>{preview.role}</strong>. Use the invited email below.
+            </p>
           )}
         </div>
-      </div>
-    </section>
+
+        {message && (
+          <div className={`mt-5 rounded-2xl border px-4 py-3 text-sm ${
+            status === "failed"
+              ? "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+              : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
+          }`}>
+            {message}
+          </div>
+        )}
+
+        {preview?.account_exists ? (
+          <div className="mt-6 space-y-4">
+            <ReadonlyField label="Invited email" value={preview.email} />
+            <p className="text-sm leading-6 text-[rgb(var(--muted-strong))]">
+              An account already exists for this email. Sign in with that email and password, then open this invitation link again to join the workspace.
+            </p>
+            {session?.user.email === preview.email ? (
+              <button
+                type="button"
+                onClick={handleAcceptExistingAccount}
+                disabled={isSubmitting}
+                className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-[rgb(var(--primary))] px-6 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 disabled:opacity-60"
+              >
+                Accept invitation
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => navigate("/signin", { state: { from: `${location.pathname}${location.search}` } })}
+                className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-[rgb(var(--primary))] px-6 text-sm font-semibold text-white shadow-lg shadow-blue-600/20"
+              >
+                Sign in to accept
+              </button>
+            )}
+          </div>
+        ) : preview ? (
+          <form onSubmit={handleCreatePassword} className="mt-6 space-y-4">
+            <ReadonlyField label="Invited email" value={preview.email} />
+            <TextInput label="Full name" value={fullName} onChange={setFullName} autoComplete="name" required />
+            <TextInput label="Password" value={password} onChange={setPassword} type="password" autoComplete="new-password" minLength={10} required />
+            <TextInput label="Confirm password" value={confirmPassword} onChange={setConfirmPassword} type="password" autoComplete="new-password" minLength={10} required />
+            <button
+              type="submit"
+              disabled={isSubmitting || status === "success"}
+              className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-[rgb(var(--primary))] px-6 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 disabled:opacity-60"
+            >
+              {isSubmitting ? "Creating account..." : "Create password and continue"}
+            </button>
+          </form>
+        ) : null}
+      </section>
+    </main>
+  );
+}
+
+function ReadonlyField({ label, value }: { label: string; value: string }) {
+  return (
+    <label className="block">
+      <span className="mb-2 block text-sm font-semibold">{label}</span>
+      <input
+        value={value}
+        readOnly
+        className="h-12 w-full rounded-2xl border border-[rgb(var(--border-strong))] bg-[rgb(var(--surface-soft))] px-4 text-sm text-[rgb(var(--muted-strong))] outline-none"
+      />
+    </label>
+  );
+}
+
+function TextInput({
+  label,
+  value,
+  onChange,
+  type = "text",
+  required = false,
+  minLength,
+  autoComplete,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+  required?: boolean;
+  minLength?: number;
+  autoComplete?: string;
+}) {
+  return (
+    <label className="block">
+      <span className="mb-2 block text-sm font-semibold">{label}</span>
+      <input
+        type={type}
+        value={value}
+        required={required}
+        minLength={minLength}
+        autoComplete={autoComplete}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-12 w-full rounded-2xl border border-[rgb(var(--border-strong))] bg-[rgb(var(--surface))] px-4 text-sm outline-none focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10"
+      />
+    </label>
   );
 }
 

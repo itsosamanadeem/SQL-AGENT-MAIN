@@ -9,8 +9,10 @@ import type {
   DatabaseConnectionResponse,
   DatabaseConnectionTestResponse,
   OrganizationInvitation,
+  InvitationPreview,
   OrganizationMember,
   OrganizationRole,
+  SignupPayload,
 } from "../types/chat";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -72,12 +74,7 @@ export function login(email: string, password: string): Promise<AuthSession> {
   });
 }
 
-export function signup(payload: {
-  email: string;
-  password: string;
-  full_name?: string;
-  organization_name?: string;
-}): Promise<AuthSession> {
+export function signup(payload: SignupPayload): Promise<AuthSession> {
   return requestJSON<AuthSession>("/api/auth/signup", {
     method: "POST",
     headers: JSON_HEADERS,
@@ -192,8 +189,14 @@ export function revokeOrganizationInvitation(token: string, invitationId: string
   );
 }
 
-export function acceptOrganizationInvitation(token: string, inviteToken: string): Promise<{ accepted: boolean; membership: OrganizationMember }> {
-  return requestJSON<{ accepted: boolean; membership: OrganizationMember }>("/api/invitations/accept", {
+export function previewOrganizationInvitation(inviteToken: string): Promise<{ invitation: InvitationPreview }> {
+  return requestJSON<{ invitation: InvitationPreview }>(
+    `/api/invitations/preview?token=${encodeURIComponent(inviteToken)}`,
+  );
+}
+
+export function acceptOrganizationInvitation(token: string, inviteToken: string): Promise<AuthSession & { accepted: boolean }> {
+  return requestJSON<AuthSession & { accepted: boolean }>("/api/invitations/accept", {
     method: "POST",
     headers: buildHeaders({ token }),
     body: JSON.stringify({ token: inviteToken }),

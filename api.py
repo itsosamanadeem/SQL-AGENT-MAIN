@@ -43,6 +43,7 @@ class SignupRequest(BaseModel):
     password: str = Field(min_length=10)
     full_name: str | None = None
     organization_name: str | None = None
+    invitation_token: str | None = None
 
 
 class LoginRequest(BaseModel):
@@ -171,12 +172,26 @@ def serve_index():
 @app.post("/api/auth/signup", response_model=TokenResponse)
 @app.post("/query-bot/api/auth/signup", response_model=TokenResponse)
 def signup(request: Request, payload: SignupRequest):
+    invite_context = None
+    if payload.invitation_token:
+        invite_context = request.app.state.organization_member_store.preview_invitation_for_signup(
+            payload.invitation_token,
+            payload.email,
+        )
+
     auth = request.app.state.auth_store.create_user(
         email=payload.email,
         password=payload.password,
         full_name=payload.full_name,
         organization_name=payload.organization_name,
+        invited_organization_id=invite_context["organization_id"] if invite_context else None,
+        invited_role=invite_context["role"] if invite_context else None,
     )
+    if payload.invitation_token:
+        request.app.state.organization_member_store.mark_invitation_accepted(
+            payload.invitation_token,
+            auth.user_id,
+        )
     return build_token_response(auth)
 
 
@@ -281,6 +296,12 @@ def revoke_organization_invitation(
     return request.app.state.organization_member_store.revoke_invitation(auth, invitation_id)
 
 
+@app.get("/api/invitations/preview")
+@app.get("/query-bot/api/invitations/preview")
+def preview_invitation(request: Request, token: str):
+    return {"invitation": request.app.state.organization_member_store.preview_invitation(token)}
+
+
 @app.post("/api/invitations/accept")
 @app.post("/query-bot/api/invitations/accept")
 def accept_invitation(
@@ -288,7 +309,18 @@ def accept_invitation(
     payload: InvitationAcceptRequest,
     auth: AuthContext = Depends(get_current_auth),
 ):
-    return request.app.state.organization_member_store.accept_invitation(auth, payload.token)
+    result = request.app.state.organization_member_store.accept_invitation(auth, payload.token)
+    membership = result["membership"]
+    invited_auth = AuthContext(
+        user_id=auth.user_id,
+        email=auth.email,
+        full_name=auth.full_name,
+        organization_id=membership["organization_id"],
+        organization_role=membership["role"],
+        session_id=None,
+        claims=auth.claims,
+    )
+    return {"accepted": True, **build_token_response(invited_auth).dict()}
 
 
 @app.get("/api/database-connections")

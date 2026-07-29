@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
+import smtplib
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from typing import Any
 from uuid import uuid4
 
@@ -12,11 +15,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 try:
-    from .auth import AuthContext, OrganizationMember, UserAccount, normalize_email
+    from .auth import AuthContext, Organization, OrganizationMember, UserAccount, normalize_email
+    from .chat_history import ChatSession
     from .connector import Base, DatabaseConnector, app_db
+    from .database_connections import OrganizationDatabaseConnection
 except ImportError:
-    from auth import AuthContext, OrganizationMember, UserAccount, normalize_email
+    from auth import AuthContext, Organization, OrganizationMember, UserAccount, normalize_email
+    from chat_history import ChatSession
     from connector import Base, DatabaseConnector, app_db
+    from database_connections import OrganizationDatabaseConnection
 
 OWNER = "owner"
 ADMIN = "admin"
@@ -125,9 +132,36 @@ class OrganizationMemberStore:
             if member.user_id == auth.user_id:
                 raise HTTPException(status_code=422, detail="You cannot remove yourself from the organization.")
 
+            removed_user_id = member.user_id
+            removed_user = session.get(UserAccount, removed_user_id)
+            if not removed_user:
+                raise_not_found("User account not found.")
+
+            session.query(ChatSession).filter(
+                ChatSession.created_by_user_id == removed_user_id,
+            ).delete(synchronize_session=False)
+
+            session.query(OrganizationInvitation).filter(
+                OrganizationInvitation.invited_by_user_id == removed_user_id,
+            ).delete(synchronize_session=False)
+            session.query(OrganizationInvitation).filter(
+                OrganizationInvitation.accepted_by_user_id == removed_user_id,
+            ).update({OrganizationInvitation.accepted_by_user_id: None}, synchronize_session=False)
+
+            session.query(OrganizationDatabaseConnection).filter(
+                OrganizationDatabaseConnection.created_by_user_id == removed_user_id,
+            ).update({OrganizationDatabaseConnection.created_by_user_id: auth.user_id}, synchronize_session=False)
+            session.query(OrganizationDatabaseConnection).filter(
+                OrganizationDatabaseConnection.updated_by_user_id == removed_user_id,
+            ).update({OrganizationDatabaseConnection.updated_by_user_id: None}, synchronize_session=False)
+            session.query(Organization).filter(
+                Organization.created_by_user_id == removed_user_id,
+            ).update({Organization.created_by_user_id: auth.user_id}, synchronize_session=False)
+
             session.delete(member)
+            session.delete(removed_user)
             session.commit()
-            return {"removed": True, "id": member_id}
+            return {"removed": True, "id": member_id, "deleted_user_id": removed_user_id}
 
     def list_invitations(self, auth: AuthContext) -> list[dict[str, Any]]:
         organization_id = require_org(auth)
@@ -191,7 +225,13 @@ class OrganizationMemberStore:
                 session.rollback()
                 raise HTTPException(status_code=409, detail="An invitation for this email already exists.") from None
             session.refresh(invitation)
-            return {**invitation_to_dict(invitation), "token": token, "accept_path": f"/invitations/accept?token={token}"}
+            invitation_response = {
+                **invitation_to_dict(invitation),
+                "token": token,
+                "accept_path": f"/invitations/accept?token={token}",
+            }
+            invitation_response["email_delivery"] = send_invitation_email(invitation_response)
+            return invitation_response
 
     def revoke_invitation(self, auth: AuthContext, invitation_id: str) -> dict[str, Any]:
         organization_id = require_org(auth)
@@ -253,6 +293,61 @@ class OrganizationMemberStore:
             session.commit()
             session.refresh(member)
             return {"accepted": True, "membership": member_to_dict(member, session.get(UserAccount, auth.user_id))}
+
+    def preview_invitation_for_signup(self, token: str, email: str) -> dict[str, Any]:
+        normalized_email = normalize_email(email)
+        invitation = self._active_invitation_for_token(token)
+        if invitation.email != normalized_email:
+            raise HTTPException(status_code=403, detail="This invitation was sent to a different email address.")
+        return {
+            "organization_id": invitation.organization_id,
+            "role": invitation.role,
+            "email": invitation.email,
+        }
+
+    def preview_invitation(self, token: str) -> dict[str, Any]:
+        invitation = self._active_invitation_for_token(token)
+        with self.session_factory() as session:
+            existing_user_id = session.scalar(select(UserAccount.id).where(UserAccount.email == invitation.email))
+        return {
+            "email": invitation.email,
+            "role": invitation.role,
+            "expires_at": invitation.expires_at,
+            "account_exists": bool(existing_user_id),
+        }
+
+    def mark_invitation_accepted(self, token: str, user_id: str) -> None:
+        token_digest = hash_token(token)
+        with self.session_factory() as session:
+            invitation = session.scalar(
+                select(OrganizationInvitation).where(
+                    OrganizationInvitation.token_hash == token_digest,
+                    OrganizationInvitation.accepted_at.is_(None),
+                    OrganizationInvitation.revoked_at.is_(None),
+                )
+            )
+            if not invitation:
+                raise_not_found("Invitation not found or already used.")
+            invitation.accepted_at = func.now()
+            invitation.accepted_by_user_id = user_id
+            invitation.updated_at = func.now()
+            session.commit()
+
+    def _active_invitation_for_token(self, token: str) -> OrganizationInvitation:
+        token_digest = hash_token(token)
+        with self.session_factory() as session:
+            invitation = session.scalar(
+                select(OrganizationInvitation).where(
+                    OrganizationInvitation.token_hash == token_digest,
+                    OrganizationInvitation.accepted_at.is_(None),
+                    OrganizationInvitation.revoked_at.is_(None),
+                )
+            )
+            if not invitation:
+                raise_not_found("Invitation not found or already used.")
+            if invitation.expires_at < datetime.now(UTC):
+                raise HTTPException(status_code=410, detail="This invitation has expired.")
+            return invitation
 
 
 def validate_role(role: str) -> str:
@@ -330,6 +425,47 @@ def invitation_to_dict(invitation: OrganizationInvitation) -> dict[str, Any]:
         "created_at": invitation.created_at,
         "updated_at": invitation.updated_at,
     }
+
+
+def send_invitation_email(invitation: dict[str, Any]) -> str:
+    smtp_host = os.getenv("SMTP_HOST")
+    smtp_user = os.getenv("SMTP_USERNAME")
+    smtp_password = os.getenv("SMTP_PASSWORD")
+    mail_from = os.getenv("EMAIL_FROM") or smtp_user
+    app_base_url = os.getenv("APP_BASE_URL", "http://localhost:5173").rstrip("/")
+
+    if not all([smtp_host, smtp_user, smtp_password, mail_from]):
+        return "not_configured"
+
+    invite_url = f"{app_base_url}{invitation['accept_path']}"
+    message = EmailMessage()
+    message["Subject"] = "You have been invited to NEWTON SQL Agent"
+    message["From"] = mail_from
+    message["To"] = invitation["email"]
+    message.set_content(
+        "\n".join(
+            [
+                "You have been invited to join a NEWTON SQL Agent workspace.",
+                "",
+                f"Role: {invitation['role']}",
+                f"Accept invitation: {invite_url}",
+                "",
+                "If you did not expect this invitation, you can ignore this email.",
+            ]
+        )
+    )
+
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    use_tls = os.getenv("SMTP_STARTTLS", "true").lower() in {"1", "true", "yes", "on"}
+    try:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as smtp:
+            if use_tls:
+                smtp.starttls()
+            smtp.login(smtp_user, smtp_password)
+            smtp.send_message(message)
+    except Exception:
+        return "failed"
+    return "sent"
 
 
 def raise_not_found(detail: str) -> None:

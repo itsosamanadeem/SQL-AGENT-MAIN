@@ -1,22 +1,18 @@
 import { DatabaseZap, ShieldCheck, Sparkles } from "lucide-react";
 import { FormEvent, ReactNode, useState } from "react";
-import type { AuthSession } from "../types/chat";
+import type { AuthSession, SignupPayload } from "../types/chat";
 
 interface AuthScreenProps {
   initialMode?: AuthMode;
+  invitationToken?: string | null;
   onLogin: (email: string, password: string) => Promise<AuthSession>;
-  onSignup: (payload: {
-    email: string;
-    password: string;
-    full_name?: string;
-    organization_name?: string;
-  }) => Promise<AuthSession>;
-  onAuthenticated: (session: AuthSession) => void;
+  onSignup: (payload: SignupPayload) => Promise<AuthSession>;
+  onAuthenticated: (session: AuthSession, mode: AuthMode) => void;
 }
 
 type AuthMode = "login" | "signup";
 
-export function AuthScreen({ initialMode = "login", onLogin, onSignup, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ initialMode = "login", invitationToken, onLogin, onSignup, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -38,9 +34,10 @@ export function AuthScreen({ initialMode = "login", onLogin, onSignup, onAuthent
               email,
               password,
               full_name: fullName,
-              organization_name: organizationName,
+              organization_name: invitationToken ? undefined : organizationName,
+              invitation_token: invitationToken || undefined,
             });
-      onAuthenticated(session);
+      onAuthenticated(session, mode);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Authentication failed.");
     } finally {
@@ -99,7 +96,9 @@ export function AuthScreen({ initialMode = "login", onLogin, onSignup, onAuthent
                 {mode === "signup" && (
                   <>
                     <TextField label="Full name" value={fullName} onChange={setFullName} autoComplete="name" />
-                    <TextField label="Organization" value={organizationName} onChange={setOrganizationName} autoComplete="organization" />
+                    {!invitationToken && (
+                      <TextField label="Organization" value={organizationName} onChange={setOrganizationName} autoComplete="organization" />
+                    )}
                   </>
                 )}
                 <TextField label="Email" type="email" value={email} onChange={setEmail} autoComplete="email" required />
