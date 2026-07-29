@@ -1,210 +1,242 @@
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-import os
-import psycopg
 from dotenv import load_dotenv
-from psycopg.rows import dict_row
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, func, select
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+try:
+    from .connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
+except ImportError:
+    from connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
 
 load_dotenv()
 
 
 def build_chat_db_uri() -> str:
-    return os.getenv(
-        "CHAT_HISTORY_DB_URI",
-        "postgresql://{user}:{password}@{host}:{port}/{database}?sslmode=disable".format(
-            user=os.getenv("PGVECTOR_USER", "postgres"),
-            password=os.getenv("PGVECTOR_PASSWORD", "postgres"),
-            host=os.getenv("PGVECTOR_HOST", "localhost"),
-            port=os.getenv("PGVECTOR_PORT", "5435"),
-            database=os.getenv("PGVECTOR_DB", "postgres"),
-        ),
-    )
+    return build_postgres_db_uri()
 
 
 def clean_title(value: str | None) -> str | None:
     if not value:
         return None
-
     collapsed = " ".join(value.strip().split())
-    if not collapsed:
-        return None
+    return collapsed[:72] if collapsed else None
 
-    return collapsed[:72]
+
+class ChatSession(Base):
+    __tablename__ = "chat_sessions"
+    __table_args__ = (
+        Index("ix_chat_sessions_org_updated", "organization_id", "updated_at"),
+        Index("ix_chat_sessions_org_creator", "organization_id", "created_by_user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    organization_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    created_by_user_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    messages: Mapped[list["ChatMessage"]] = relationship(
+        back_populates="chat",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant')", name="ck_chat_messages_role"),
+        Index("idx_chat_messages_chat_id_id", "chat_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    chat_id: Mapped[str] = mapped_column(
+        String,
+        ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(String, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    chat: Mapped[ChatSession] = relationship(back_populates="messages")
 
 
 class ChatStore:
-    def __init__(self, conninfo: str | None = None):
-        self.conninfo = conninfo or build_chat_db_uri()
-
-    def connect(self):
-        return psycopg.connect(
-            self.conninfo,
-            row_factory=dict_row,  # type: ignore[arg-type]
-            connect_timeout=5,
-        )
+    def __init__(self, connector: DatabaseConnector | str | None = None):
+        if isinstance(connector, str):
+            connector = DatabaseConnector(connector)
+        self.connector = connector or app_db
+        self.session_factory = self.connector.session_factory
 
     def setup(self) -> None:
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS chat_sessions (
-                        id TEXT PRIMARY KEY,
-                        title TEXT NOT NULL,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                    """
-                )
-                cursor.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS chat_messages (
-                        id BIGSERIAL PRIMARY KEY,
-                        chat_id TEXT NOT NULL REFERENCES chat_sessions(id)
-                            ON DELETE CASCADE,
-                        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-                        content TEXT NOT NULL,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                    )
-                    """
-                )
-                cursor.execute(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_chat_messages_chat_id_id
-                    ON chat_messages(chat_id, id)
-                    """
-                )
+        self.connector.create_all(Base.metadata)
 
-    def create_chat(self, title: str | None = None) -> dict[str, Any]:
-        chat_id = str(uuid4())
-        chat_title = clean_title(title) or "New chat"
+    def create_chat(
+        self,
+        organization_id: str,
+        created_by_user_id: str,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        chat = ChatSession(
+            id=str(uuid4()),
+            organization_id=organization_id,
+            created_by_user_id=created_by_user_id,
+            title=clean_title(title) or "New chat",
+        )
+        with self.session_factory() as session:
+            session.add(chat)
+            session.commit()
+            session.refresh(chat)
+            return self._chat_to_dict(chat)
 
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO chat_sessions (id, title)
-                    VALUES (%s, %s)
-                    RETURNING id, title, created_at, updated_at
-                    """,
-                    (chat_id, chat_title),
-                )
-                return dict(cursor.fetchone())  # type: ignore[arg-type]
-
-    def ensure_chat(self, chat_id: str | None, title: str | None = None) -> dict[str, Any]:
+    def ensure_chat(
+        self,
+        organization_id: str,
+        created_by_user_id: str,
+        chat_id: str | None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
         if not chat_id:
-            return self.create_chat(title=title)
+            return self.create_chat(organization_id, created_by_user_id, title=title)
 
-        chat = self.get_chat(chat_id)
-        if chat:
-            return chat
+        chat = self.get_chat(chat_id, organization_id=organization_id)
+        if not chat:
+            raise LookupError("Chat not found")
+        return chat
 
-        chat_title = clean_title(title) or "New chat"
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO chat_sessions (id, title)
-                    VALUES (%s, %s)
-                    RETURNING id, title, created_at, updated_at
-                    """,
-                    (chat_id, chat_title),
+    def get_chat(self, chat_id: str, organization_id: str) -> dict[str, Any] | None:
+        statement = select(ChatSession).where(
+            ChatSession.id == chat_id,
+            ChatSession.organization_id == organization_id,
+        )
+        with self.session_factory() as session:
+            chat = session.scalar(statement)
+            return self._chat_to_dict(chat) if chat else None
+
+    def list_chats(self, organization_id: str) -> list[dict[str, Any]]:
+        latest_message_id = (
+            select(ChatMessage.chat_id, func.max(ChatMessage.id).label("latest_id"))
+            .group_by(ChatMessage.chat_id)
+            .subquery()
+        )
+        message_counts = (
+            select(ChatMessage.chat_id, func.count(ChatMessage.id).label("message_count"))
+            .group_by(ChatMessage.chat_id)
+            .subquery()
+        )
+
+        statement = (
+            select(
+                ChatSession,
+                func.coalesce(ChatMessage.content, "").label("preview"),
+                func.coalesce(message_counts.c.message_count, 0).label("message_count"),
+            )
+            .outerjoin(latest_message_id, latest_message_id.c.chat_id == ChatSession.id)
+            .outerjoin(ChatMessage, ChatMessage.id == latest_message_id.c.latest_id)
+            .outerjoin(message_counts, message_counts.c.chat_id == ChatSession.id)
+            .where(ChatSession.organization_id == organization_id)
+            .order_by(ChatSession.updated_at.desc())
+        )
+
+        with self.session_factory() as session:
+            return [
+                {
+                    **self._chat_to_dict(chat),
+                    "preview": preview,
+                    "message_count": int(message_count),
+                }
+                for chat, preview, message_count in session.execute(statement).all()
+            ]
+
+    def get_messages(self, chat_id: str, organization_id: str) -> list[dict[str, Any]]:
+        statement = (
+            select(ChatMessage)
+            .join(ChatSession, ChatSession.id == ChatMessage.chat_id)
+            .where(ChatMessage.chat_id == chat_id)
+            .where(ChatSession.organization_id == organization_id)
+            .order_by(ChatMessage.id.asc())
+        )
+        with self.session_factory() as session:
+            return [self._message_to_dict(message) for message in session.scalars(statement).all()]
+
+    def add_message(
+        self,
+        chat_id: str,
+        organization_id: str,
+        role: str,
+        content: str,
+    ) -> dict[str, Any]:
+        if role not in {"user", "assistant"}:
+            raise ValueError("Message role must be 'user' or 'assistant'.")
+
+        with self.session_factory() as session:
+            chat = session.scalar(
+                select(ChatSession).where(
+                    ChatSession.id == chat_id,
+                    ChatSession.organization_id == organization_id,
                 )
-                return dict(cursor.fetchone())  # type: ignore[arg-type]
+            )
+            if not chat:
+                raise LookupError("Chat not found")
 
-    def get_chat(self, chat_id: str) -> dict[str, Any] | None:
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT id, title, created_at, updated_at
-                    FROM chat_sessions
-                    WHERE id = %s
-                    """,
-                    (chat_id,),
-                )
-                row = cursor.fetchone()
-                return dict(row) if row else None
+            message = ChatMessage(chat_id=chat_id, role=role, content=content)
+            session.add(message)
+            chat.updated_at = func.now()
+            session.commit()
+            session.refresh(message)
+            return self._message_to_dict(message)
 
-    def list_chats(self) -> list[dict[str, Any]]:
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT
-                        s.id,
-                        s.title,
-                        s.created_at,
-                        s.updated_at,
-                        COALESCE(last_message.content, '') AS preview,
-                        COALESCE(message_counts.message_count, 0) AS message_count
-                    FROM chat_sessions s
-                    LEFT JOIN LATERAL (
-                        SELECT content
-                        FROM chat_messages
-                        WHERE chat_id = s.id
-                        ORDER BY id DESC
-                        LIMIT 1
-                    ) last_message ON true
-                    LEFT JOIN (
-                        SELECT chat_id, count(*) AS message_count
-                        FROM chat_messages
-                        GROUP BY chat_id
-                    ) message_counts ON message_counts.chat_id = s.id
-                    ORDER BY s.updated_at DESC
-                    """
-                )
-                return [dict(row) for row in cursor.fetchall()]
-
-    def get_messages(self, chat_id: str) -> list[dict[str, Any]]:
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    SELECT id, role, content, created_at
-                    FROM chat_messages
-                    WHERE chat_id = %s
-                    ORDER BY id ASC
-                    """,
-                    (chat_id,),
-                )
-                return [dict(row) for row in cursor.fetchall()]
-
-    def add_message(self, chat_id: str, role: str, content: str) -> dict[str, Any]:
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    INSERT INTO chat_messages (chat_id, role, content)
-                    VALUES (%s, %s, %s)
-                    RETURNING id, role, content, created_at
-                    """,
-                    (chat_id, role, content),
-                )
-                message = dict(cursor.fetchone())  # type: ignore[arg-type]
-                cursor.execute(
-                    """
-                    UPDATE chat_sessions
-                    SET updated_at = now()
-                    WHERE id = %s
-                    """,
-                    (chat_id,),
-                )
-                return message
-
-    def rename_chat_from_first_message(self, chat_id: str, question: str) -> None:
+    def rename_chat_from_first_message(
+        self,
+        chat_id: str,
+        organization_id: str,
+        question: str,
+    ) -> None:
         title = clean_title(question)
         if not title:
             return
-
-        with self.connect() as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    """
-                    UPDATE chat_sessions
-                    SET title = %s
-                    WHERE id = %s AND title = 'New chat'
-                    """,
-                    (title, chat_id),
+        with self.session_factory() as session:
+            chat = session.scalar(
+                select(ChatSession).where(
+                    ChatSession.id == chat_id,
+                    ChatSession.organization_id == organization_id,
                 )
+            )
+            if not chat or chat.title != "New chat":
+                return
+            chat.title = title
+            session.commit()
+
+    @staticmethod
+    def _chat_to_dict(chat: ChatSession) -> dict[str, Any]:
+        return {
+            "id": chat.id,
+            "organization_id": chat.organization_id,
+            "created_by_user_id": chat.created_by_user_id,
+            "title": chat.title,
+            "created_at": chat.created_at,
+            "updated_at": chat.updated_at,
+        }
+
+    @staticmethod
+    def _message_to_dict(message: ChatMessage) -> dict[str, Any]:
+        return {
+            "id": message.id,
+            "role": message.role,
+            "content": message.content,
+            "created_at": message.created_at,
+        }
