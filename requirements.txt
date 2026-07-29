@@ -1,0 +1,15 @@
+sqlalchemy
+pyodbc
+psycopg[binary]
+langchain
+langgraph
+langchain_community
+langchain-postgres
+langgraph-checkpoint-postgres 
+pandas
+langchain-ollama
+python-dotenv
+tabulate
+uvicorn
+fastapi
+pydantic

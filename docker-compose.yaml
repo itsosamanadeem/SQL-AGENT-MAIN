@@ -1,0 +1,42 @@
+services:
+  # app:
+  #   build: .
+  #   container_name: sql-agent-api
+  #   env_file:
+  #     - .env
+  #   environment:
+  #     PGVECTOR_HOST: db
+  #   ports:
+  #     - "8000:8000"
+  #   depends_on:
+  #     - db
+  #   restart: unless-stopped
+
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: PGVector
+    command: ["postgres", "-c", "port=${PGVECTOR_PORT:-5435}"]
+    environment:
+      POSTGRES_DB: ${PGVECTOR_DB:-postgres}
+      POSTGRES_USER: ${PGVECTOR_USER:-postgres}
+      POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-postgres}
+    ports:
+      - "${PGVECTOR_PORT:-5435}:${PGVECTOR_PORT:-5435}"
+    volumes:
+      - ./postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+
+volumes:
+  portainer_data:

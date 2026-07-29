@@ -1,0 +1,8 @@
+*__pycache__/
+*__pycache__
+.venv
+.agents
+postgres_data/
+.dockerignore
+.env
+reverse proxy.txt
