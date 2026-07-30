@@ -34,7 +34,7 @@ export function Sidebar({
         aria-hidden="true"
       />
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[min(21rem,88vw)] flex-col border-r border-[rgb(var(--border))] bg-[rgb(var(--sidebar))] px-4 py-5 shadow-soft transition-transform duration-300 lg:static lg:z-auto lg:w-80 lg:translate-x-0 lg:shadow-none ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[min(21rem,88vw)] flex-col overflow-hidden border-r border-[rgb(var(--border))] bg-[rgb(var(--sidebar))] px-4 py-5 shadow-soft transition-transform duration-300 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:w-80 lg:translate-x-0 lg:shadow-none ${
           isOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -79,7 +79,7 @@ export function Sidebar({
           )}
         </nav>
 
-        <section className="mt-7 flex min-h-0 flex-1 flex-col">
+        <section className="mt-7 flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
               Chat history
@@ -88,7 +88,7 @@ export function Sidebar({
               Ctrl K
             </span>
           </div>
-          <div className="space-y-2 overflow-y-auto pr-1">
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
             {chats.length ? (
               chats.map((chat) => (
                 <button
