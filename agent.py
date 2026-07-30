@@ -2,6 +2,7 @@ from langchain_ollama import ChatOllama
 import json
 import os
 import re
+from dataclasses import dataclass
 from typing import Optional
 
 from dotenv import load_dotenv
@@ -14,11 +15,50 @@ from functools import lru_cache
 
 load_dotenv()
 
+@dataclass(frozen=True)
+class AgentConnectionConfig:
+    driver: str
+    host: str
+    port: int
+    database_name: str
+    username: str
+    password: str
+    encrypt: str = "yes"
+    trust_server_certificate: str = "no"
+    default_schema: str = "dbo"
+    allowed_views: tuple[str, ...] = ()
+
+
+@dataclass
+class DatabaseAgentRuntime:
+    agent: object
+    database: "AgentDatabase"
+
+    def dispose(self) -> None:
+        self.database.dispose()
+
+
 class AgentDatabase:
-    def __init__(self):
+    def __init__(self, connection_config: AgentConnectionConfig | None = None):
+        self.connection_config = connection_config
         self.engine = self._create_engine()
 
     def _build_database_url(self) -> URL:
+        if self.connection_config:
+            return URL.create(
+                drivername="mssql+pyodbc",
+                username=self.connection_config.username,
+                password=self.connection_config.password,
+                host=self.connection_config.host,
+                port=self.connection_config.port,
+                database=self.connection_config.database_name,
+                query={
+                    "driver": self.connection_config.driver,
+                    "Encrypt": self.connection_config.encrypt,
+                    "TrustServerCertificate": self.connection_config.trust_server_certificate,
+                },
+            )
+
         driver = os.getenv("DB_DRIVER", "ODBC Driver 18 for SQL Server")
         host = os.getenv("DB_HOST", "localhost")
         port = int(os.getenv("DB_PORT", "1433"))
@@ -56,13 +96,14 @@ class AgentDatabase:
         self,
         schema: Optional[str] = "dbo",
     ) -> list[str]:
+        schema = schema or self.default_schema
         inspector = inspect(self.engine)
         views = inspector.get_view_names(schema=schema)
-
-        return [
+        qualified_views = [
             f"{schema}.{view}" if schema else view
             for view in views
         ]
+        return self._filter_allowed_views(qualified_views)
 
     @lru_cache(maxsize=256)
     def get_view_schema(
@@ -70,6 +111,8 @@ class AgentDatabase:
         view_name: str,
         schema: str = "dbo",
     ) -> dict:
+        schema, view_name = self._split_view_name(view_name, schema or self.default_schema)
+        self._assert_view_allowed(f"{schema}.{view_name}")
         inspector = inspect(self.engine)
         available_views = inspector.get_view_names(schema=schema)
 
@@ -132,6 +175,8 @@ class AgentDatabase:
             for keyword in blocked_keywords
         ):
             raise ValueError("Only one read-only SELECT statement is allowed.")
+        
+        self._assert_query_uses_allowed_views(normalized_query)
 
         row_limit = max(1, min(max_rows, 500))
 
@@ -148,70 +193,55 @@ class AgentDatabase:
                 "rows": [dict(row) for row in returned_rows],
             }
 
-database_manager = AgentDatabase()
+    @property
+    def default_schema(self) -> str:
+        return self.connection_config.default_schema if self.connection_config else "dbo"
 
-@tool
-def get_available_views(db_schema: str = "dbo") -> dict:
-    """
-    List all available SQL Server views in a schema.
+    @property
+    def allowed_views(self) -> set[str]:
+        if not self.connection_config:
+            return set()
+        return {self._qualify_view_name(view, self.default_schema).lower() for view in self.connection_config.allowed_views}
 
-    Args:
-        db_schema: SQL Server schema name. Defaults to dbo.
-    """
-    try:
-        views = database_manager.get_available_views(schema=db_schema)
-        return {
-            "schema": db_schema,
-            "view_count": len(views),
-            "views": views,
-        }
-    except Exception as exc:
-        return {"error": f"Failed to retrieve views: {exc}"}
+    def dispose(self) -> None:
+        self.engine.dispose()
 
-@tool
-def get_view_schema(view_name: str, db_schema: str = "dbo") -> dict:
-    """
-    Return columns and data types for a SQL Server view.
+    def _filter_allowed_views(self, views: list[str]) -> list[str]:
+        allowed_views = self.allowed_views
+        if not allowed_views:
+            return views
+        return [view for view in views if self._qualify_view_name(view, self.default_schema).lower() in allowed_views]
 
-    Args:
-        view_name: View name without the schema, for example v_Revenue.
-        db_schema: SQL Server schema name. Defaults to dbo.
-    """
-    try:
-        return database_manager.get_view_schema(
-            view_name=view_name,
-            schema=db_schema,
+    def _assert_view_allowed(self, qualified_view_name: str) -> None:
+        allowed_views = self.allowed_views
+        if allowed_views and self._qualify_view_name(qualified_view_name, self.default_schema).lower() not in allowed_views:
+            raise ValueError(f"View '{qualified_view_name}' is not approved for this organization.")
+
+    def _assert_query_uses_allowed_views(self, query: str) -> None:
+        referenced_views = re.findall(
+            r"\b(?:from|join)\s+([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)?)",
+            query,
+            flags=re.IGNORECASE,
         )
-    except Exception as exc:
-        return {"error": f"Failed to retrieve schema: {exc}"}
+        if not referenced_views:
+            raise ValueError("The query must read from at least one approved view.")
+        for view in referenced_views:
+            self._assert_view_allowed(self._qualify_view_name(view, self.default_schema))
 
-@tool
-def execute_query(query: str, max_rows: int = 100) -> dict:
-    """
-    Execute a read-only SQL Server SELECT query and return result rows.
-    """
-    try:
-        return database_manager.execute_query(
-            query=query,
-            max_rows=max_rows,
-        )
-    except Exception as exc:
-        return {"error": f"Failed to execute query: {exc}"}
-    
-tools = [
-    get_available_views,
-    get_view_schema,
-    execute_query,
-]
+    @staticmethod
+    def _split_view_name(view_name: str, default_schema: str) -> tuple[str, str]:
+        cleaned = view_name.strip().strip("[]")
+        parts = [part.strip("[]") for part in cleaned.split(".") if part]
+        if len(parts) == 1:
+            return default_schema, parts[0]
+        if len(parts) == 2:
+            return parts[0], parts[1]
+        raise ValueError("View name must be unqualified or schema-qualified.")
 
-
-# llm = ChatOllama(
-#     model=os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
-#     temperature=float(os.getenv("OLLAMA_TEMPERATURE", "0")),
-#     num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "-1")),
-#     verbose=os.getenv("OLLAMA_VERBOSE", "true").lower() == "true",
-#     keep_alive="30m"
-# )
+    @classmethod
+    def _qualify_view_name(cls, view_name: str, default_schema: str) -> str:
+        schema, view = cls._split_view_name(view_name, default_schema)
+        return f"{schema}.{view}"
 
 system_prompt = """
 You are an agent designed to interact with a SQL database.
@@ -240,30 +270,85 @@ IMPORTANT
 ******************
 - you MUST user ItemName in the answer when asking about products.
 - ALWAYS use DISTINCT.
+- ALWAYS show revenue in PKR until asked explicitly for another currency
+- ALWAYS answer in English.
+- ALWAYS use ProductLayer1 when asked about product.
+- ALWAYS use ProductLayer2 when asked about product subcategory.
 """.format(
     dialect="mssql",
     top_k=5,
 )
 
+
 from langchain.agents import create_agent
 
-def create_database_agent():
+def create_database_agent(connection_config: AgentConnectionConfig | None = None):
+    return create_database_agent_runtime(connection_config).agent
+
+
+def create_database_agent_runtime(connection_config: AgentConnectionConfig | None = None) -> DatabaseAgentRuntime:
+    database_manager = AgentDatabase(connection_config)
+
+    @tool
+    def get_available_views(db_schema: str = "dbo") -> dict:
+        """
+        List all available SQL Server views in a schema.
+
+        Args:
+            db_schema: SQL Server schema name. Defaults to dbo.
+        """
+        try:
+            views = database_manager.get_available_views(schema=db_schema)
+            return {
+                "schema": db_schema,
+                "view_count": len(views),
+                "views": views,
+            }
+        except Exception as exc:
+            return {"error": f"Failed to retrieve views: {exc}"}
+
+    @tool
+    def get_view_schema(view_name: str, db_schema: str = "dbo") -> dict:
+        """
+        Return columns and data types for a SQL Server view.
+
+        Args:
+            view_name: View name without the schema, for example v_Revenue.
+            db_schema: SQL Server schema name. Defaults to dbo.
+        """
+        try:
+            return database_manager.get_view_schema(
+                view_name=view_name,
+                schema=db_schema,
+            )
+        except Exception as exc:
+            return {"error": f"Failed to retrieve schema: {exc}"}
+
+    @tool
+    def execute_query(query: str, max_rows: int = 100) -> dict:
+        """
+        Execute a read-only SQL Server SELECT query and return result rows.
+        """
+        try:
+            return database_manager.execute_query(
+                query=query,
+                max_rows=max_rows,
+            )
+        except Exception as exc:
+            return {"error": f"Failed to execute query: {exc}"}
+
     llm = ChatOllama(
         model=os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
+        base_url=os.getenv("OLLAMA_BASE_URL","http://localhost:11434"),
         temperature=float(os.getenv("OLLAMA_TEMPERATURE", "0")),
         num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "-1")),
         verbose=os.getenv("OLLAMA_VERBOSE","true",).lower() == "true",
         keep_alive="30m",
     )
 
-    return create_agent(
+    agent = create_agent(
         model=llm,
-        tools=tools,
+        tools=[get_available_views, get_view_schema, execute_query],
         system_prompt=system_prompt,
     )
-
-# agent = create_agent(
-#     llm,
-#     tools,
-#     system_prompt=system_prompt,
-# )
+    return DatabaseAgentRuntime(agent=agent, database=database_manager)

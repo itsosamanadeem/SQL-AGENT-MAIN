@@ -17,9 +17,11 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 try:
     from .auth import AuthContext
+    from .agent import AgentConnectionConfig
     from .connector import Base, DatabaseConnector, app_db
 except ImportError:
     from auth import AuthContext
+    from agent import AgentConnectionConfig
     from connector import Base, DatabaseConnector, app_db
 
 load_dotenv()
@@ -216,6 +218,72 @@ class DatabaseConnectionStore:
             session.commit()
             return result
 
+    def test_connection_payload(self, auth: AuthContext, payload: dict[str, Any]) -> dict[str, Any]:
+        require_admin(auth)
+        require_org(auth)
+        values = validate_connection_payload(payload, require_password=True)
+        config = AgentConnectionConfig(
+            driver=values["driver"],
+            host=values["host"],
+            port=values["port"],
+            database_name=values["database_name"],
+            username=values["username"],
+            password=values["password"],
+            encrypt=values["encrypt"],
+            trust_server_certificate=values["trust_server_certificate"],
+            default_schema=values["default_schema"],
+            allowed_views=tuple(values["allowed_views"]),
+        )
+
+        try:
+            views = self._test_sqlserver_config(config)
+            return {
+                "status": "success",
+                "view_count": len(views),
+                "sample_views": views[:20],
+            }
+        except Exception as exc:
+            return {"status": "failed", "detail": sanitize_error(str(exc))}
+
+    def get_agent_connection_config(
+        self,
+        auth: AuthContext,
+        connection_id: str | None = None,
+    ) -> AgentConnectionConfig:
+        organization_id = require_org(auth)
+        with self.session_factory() as session:
+            if connection_id:
+                connection = self._load_for_org(session, organization_id, connection_id)
+            else:
+                connection = session.scalar(
+                    select(OrganizationDatabaseConnection)
+                    .where(
+                        OrganizationDatabaseConnection.organization_id == organization_id,
+                        OrganizationDatabaseConnection.is_active.is_(True),
+                    )
+                    .order_by(OrganizationDatabaseConnection.created_at.desc())
+                )
+            if not connection:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="No active database connection is configured for this organization.",
+                )
+            if connection.database_type != "sqlserver":
+                raise HTTPException(status_code=422, detail="Only SQL Server connections are supported right now.")
+
+            return AgentConnectionConfig(
+                driver=connection.driver,
+                host=connection.host,
+                port=connection.port,
+                database_name=connection.database_name,
+                username=connection.username,
+                password=self.decrypt_password(connection.encrypted_password),
+                encrypt=connection.encrypt,
+                trust_server_certificate=connection.trust_server_certificate,
+                default_schema=connection.default_schema,
+                allowed_views=tuple(connection.allowed_views or ()),
+            )
+
     def encrypt_password(self, password: str) -> str:
         return self.cipher.encrypt(password.encode("utf-8")).decode("utf-8")
 
@@ -229,17 +297,33 @@ class DatabaseConnectionStore:
         if connection.database_type != "sqlserver":
             raise ValueError("Only SQL Server connections are supported right now.")
 
+        config = AgentConnectionConfig(
+            driver=connection.driver,
+            host=connection.host,
+            port=connection.port,
+            database_name=connection.database_name,
+            username=connection.username,
+            password=self.decrypt_password(connection.encrypted_password),
+            encrypt=connection.encrypt,
+            trust_server_certificate=connection.trust_server_certificate,
+            default_schema=connection.default_schema,
+            allowed_views=tuple(connection.allowed_views or ()),
+        )
+        return self._test_sqlserver_config(config)
+
+    @staticmethod
+    def _test_sqlserver_config(config: AgentConnectionConfig) -> list[str]:
         engine = create_engine(
-            build_sqlserver_url(connection, self.decrypt_password(connection.encrypted_password)),
+            build_sqlserver_url_from_config(config),
             pool_pre_ping=True,
             connect_args={"timeout": int(os.getenv("CUSTOMER_DB_CONNECT_TIMEOUT", "8"))},
         )
         try:
             inspector = inspect(engine)
-            schema = connection.default_schema or "dbo"
+            schema = config.default_schema or "dbo"
             views = inspector.get_view_names(schema=schema)
-            if connection.allowed_views:
-                allowed = {view.split(".", 1)[-1] for view in connection.allowed_views}
+            if config.allowed_views:
+                allowed = {view.split(".", 1)[-1] for view in config.allowed_views}
                 views = [view for view in views if view in allowed]
             return [f"{schema}.{view}" for view in views]
         finally:
@@ -319,6 +403,22 @@ def build_sqlserver_url(connection: OrganizationDatabaseConnection, password: st
             "driver": connection.driver,
             "Encrypt": connection.encrypt,
             "TrustServerCertificate": connection.trust_server_certificate,
+        },
+    )
+
+
+def build_sqlserver_url_from_config(config: AgentConnectionConfig) -> URL:
+    return URL.create(
+        drivername="mssql+pyodbc",
+        username=config.username,
+        password=config.password,
+        host=config.host,
+        port=config.port,
+        database=config.database_name,
+        query={
+            "driver": config.driver,
+            "Encrypt": config.encrypt,
+            "TrustServerCertificate": config.trust_server_certificate,
         },
     )
 

@@ -21,10 +21,16 @@ services:
       POSTGRES_USER: ${PGVECTOR_USER:-postgres}
       POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-postgres}
     ports:
-      - "${PGVECTOR_PORT:-5435}:${PGVECTOR_PORT:-5435}"
+      - "127.0.0.1:${PGVECTOR_PORT:-5435}:${PGVECTOR_PORT:-5435}"
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
+    cpus: 2.0
+    mem_limit: 4g
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
+
   portainer:
     image: portainer/portainer-ce:latest
     container_name: portainer

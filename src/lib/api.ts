@@ -137,6 +137,17 @@ export function testDatabaseConnection(
   );
 }
 
+export function testDatabaseConnectionPayload(
+  token: string,
+  payload: DatabaseConnectionPayload,
+): Promise<DatabaseConnectionTestResponse> {
+  return requestJSON<DatabaseConnectionTestResponse>("/api/database-connections/test", {
+    method: "POST",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
 export function listOrganizationMembers(token: string): Promise<{ members: OrganizationMember[] }> {
   return requestJSON<{ members: OrganizationMember[] }>("/api/organization/members", {
     headers: buildHeaders({ token }),

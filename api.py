@@ -11,13 +11,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 try:
-    from .agent import create_database_agent
+    from .agent import create_database_agent_runtime
     from .auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from .chat_history import ChatStore
     from .database_connections import DatabaseConnectionStore
     from .organization_members import OrganizationMemberStore
 except ImportError:
-    from agent import create_database_agent
+    from agent import create_database_agent_runtime
     from auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from chat_history import ChatStore
     from database_connections import DatabaseConnectionStore
@@ -32,6 +32,7 @@ FRONTEND_DIST = BASE_DIR / "dist"
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1)
     chat_id: str | None = None
+    database_connection_id: str | None = None
 
 
 class ChatCreateRequest(BaseModel):
@@ -137,7 +138,6 @@ async def lifespan(app: FastAPI):
     app.state.database_connection_store.setup()
     app.state.organization_member_store = OrganizationMemberStore()
     app.state.organization_member_store.setup()
-    app.state.agent = create_database_agent()
     yield
 
 
@@ -345,6 +345,19 @@ def create_database_connection(
     return {"connection": connection}
 
 
+@app.post("/api/database-connections/test")
+@app.post("/query-bot/api/database-connections/test")
+def test_database_connection_payload(
+    request: Request,
+    payload: DatabaseConnectionRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.database_connection_store.test_connection_payload(
+        auth,
+        request_payload(payload),
+    )
+
+
 @app.get("/api/database-connections/{connection_id}")
 @app.get("/query-bot/api/database-connections/{connection_id}")
 def get_database_connection(
@@ -463,7 +476,15 @@ def query_database(
         chat_store.rename_chat_from_first_message(chat["id"], organization_id, question)
         chat = chat_store.get_chat(chat["id"], organization_id=organization_id) or chat
 
-    result = request.app.state.agent.invoke({"messages": agent_messages})
+    connection_config = request.app.state.database_connection_store.get_agent_connection_config(
+        auth,
+        connection_id=payload.database_connection_id,
+    )
+    tenant_agent_runtime = create_database_agent_runtime(connection_config)
+    try:
+        result = tenant_agent_runtime.agent.invoke({"messages": agent_messages}) #type: ignore
+    finally:
+        tenant_agent_runtime.dispose()
     serializable_result = jsonable_encoder(result)
     assistant_text = extract_assistant_text(serializable_result)
     assistant_message = chat_store.add_message(chat["id"], organization_id, "assistant", assistant_text)

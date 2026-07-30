@@ -18,6 +18,7 @@ import {
   deleteDatabaseConnection,
   listDatabaseConnections,
   testDatabaseConnection,
+  testDatabaseConnectionPayload,
   updateDatabaseConnection,
 } from "../lib/api";
 import type {
@@ -57,6 +58,7 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [isTestingDraft, setIsTestingDraft] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [testResult, setTestResult] = useState<DatabaseConnectionTestResponse | null>(null);
@@ -156,6 +158,29 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
       setError(requestError instanceof Error ? requestError.message : "Could not test this connection.");
     } finally {
       setTestingId(null);
+    }
+  }
+
+  async function handleTestDraft() {
+    if (!canManage) return;
+    setIsTestingDraft(true);
+    setError("");
+    setNotice("");
+    setTestResult(null);
+
+    try {
+      const payload = toPayload(form, allowedViewsText);
+      if (selectedConnection && !payload.password) {
+        setError("Enter the password override to test unsaved credential changes, or use the saved Test button.");
+        return;
+      }
+      const result = await testDatabaseConnectionPayload(token, payload);
+      setTestResult(result);
+      setNotice(result.status === "success" ? "Entered connection details passed." : "Entered connection details failed.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not test these connection details.");
+    } finally {
+      setIsTestingDraft(false);
     }
   }
 
@@ -410,14 +435,25 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
                 <X className="h-4 w-4" />
                 Clear
               </button>
-              <button
-                type="submit"
-                disabled={!canManage || isSaving}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-[rgb(var(--primary))] px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 disabled:opacity-50"
-              >
-                {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
-                {selectedConnection ? "Save changes" : "Create connection"}
-              </button>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                <button
+                  type="button"
+                  onClick={handleTestDraft}
+                  disabled={!canManage || isSaving || isTestingDraft}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-[rgb(var(--border))] px-4 text-sm font-semibold text-[rgb(var(--muted-strong))] transition hover:-translate-y-0.5 disabled:opacity-50"
+                >
+                  {isTestingDraft ? <Loader2 className="h-4 w-4 animate-spin" /> : <PlugZap className="h-4 w-4" />}
+                  {selectedConnection ? "Test entered details" : "Test before saving"}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canManage || isSaving || isTestingDraft}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-[rgb(var(--primary))] px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 disabled:opacity-50"
+                >
+                  {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
+                  {selectedConnection ? "Save changes" : "Create connection"}
+                </button>
+              </div>
             </div>
           </form>
         </div>

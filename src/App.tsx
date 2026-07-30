@@ -543,10 +543,10 @@ function InvitationOnboardingPage() {
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
             Workspace invitation
           </p>
-          <h1 className="mt-3 text-3xl font-semibold tracking-tight">Create your password</h1>
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight">Create your teammate account</h1>
           {preview && (
             <p className="mt-3 text-sm leading-6 text-[rgb(var(--muted-strong))]">
-              You were invited as <strong>{preview.role}</strong>. Use the invited email below.
+              You were invited as <strong>{preview.role}</strong>. Your email is locked to this invitation.
             </p>
           )}
         </div>
@@ -589,15 +589,15 @@ function InvitationOnboardingPage() {
         ) : preview ? (
           <form onSubmit={handleCreatePassword} className="mt-6 space-y-4">
             <ReadonlyField label="Invited email" value={preview.email} />
-            <TextInput label="Full name" value={fullName} onChange={setFullName} autoComplete="name" required />
+            <TextInput label="Name" value={fullName} onChange={setFullName} autoComplete="name" required />
             <TextInput label="Password" value={password} onChange={setPassword} type="password" autoComplete="new-password" minLength={10} required />
-            <TextInput label="Confirm password" value={confirmPassword} onChange={setConfirmPassword} type="password" autoComplete="new-password" minLength={10} required />
+            <TextInput label="Check password" value={confirmPassword} onChange={setConfirmPassword} type="password" autoComplete="new-password" minLength={10} required />
             <button
               type="submit"
               disabled={isSubmitting || status === "success"}
               className="inline-flex h-12 w-full items-center justify-center rounded-2xl bg-[rgb(var(--primary))] px-6 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 disabled:opacity-60"
             >
-              {isSubmitting ? "Creating account..." : "Create password and continue"}
+              {isSubmitting ? "Signing in..." : "Sign in"}
             </button>
           </form>
         ) : null}
