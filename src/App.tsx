@@ -20,6 +20,7 @@ import { acceptOrganizationInvitation, getChat, getCurrentUser, listChats, login
 import type { AuthSession, ChatMessage, ChatSummary, InvitationPreview } from "./types/chat";
 
 const AUTH_STORAGE_KEY = "sql-agent-auth-session";
+const DATABASE_SELECTION_STORAGE_PREFIX = "sql-agent-selected-database";
 
 interface AuthState {
   session: AuthSession | null;
@@ -163,10 +164,14 @@ function AppShell() {
   const { session, logout } = useAuth();
   const [chats, setChats] = useState<ChatSummary[]>([]);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [selectedDatabaseConnectionId, setSelectedDatabaseConnectionId] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isDark, setIsDark] = useState(() => localStorage.getItem("theme") === "dark");
   const navigate = useNavigate();
   const location = useLocation();
+  const databaseSelectionStorageKey = `${DATABASE_SELECTION_STORAGE_PREFIX}:${
+    session?.user.organization_id ?? session?.user.id ?? "anonymous"
+  }`;
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
@@ -179,6 +184,11 @@ function AppShell() {
       .then((response) => setChats(response.chats))
       .catch(() => setChats([]));
   }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+    setSelectedDatabaseConnectionId(localStorage.getItem(databaseSelectionStorageKey));
+  }, [databaseSelectionStorageKey, session]);
 
   useEffect(() => {
     function handleShortcuts(event: KeyboardEvent) {
@@ -238,19 +248,30 @@ function AppShell() {
     setIsSidebarOpen(false);
   }
 
+  function handleSelectDatabaseConnection(connectionId: string) {
+    setSelectedDatabaseConnectionId(connectionId);
+    localStorage.setItem(databaseSelectionStorageKey, connectionId);
+    setActiveChatId(null);
+    navigate("/chat");
+    setIsSidebarOpen(false);
+  }
+
   const title = pageTitle(location.pathname, activeChatId);
 
   return (
     <div className="min-h-screen bg-[rgb(var(--background))] text-[rgb(var(--foreground))]">
       <div className="grid min-h-screen lg:grid-cols-[20rem_minmax(0,1fr)]">
         <Sidebar
+          token={session.access_token}
           chats={chats}
           activeChatId={activeChatId}
           isOpen={isSidebarOpen}
           userRole={session.user.organization_role}
+          selectedDatabaseConnectionId={selectedDatabaseConnectionId}
           onClose={() => setIsSidebarOpen(false)}
           onNewChat={handleNewChat}
           onSelectChat={handleSelectChat}
+          onSelectDatabaseConnection={handleSelectDatabaseConnection}
         />
 
         <main className="flex min-w-0 flex-col">
@@ -303,7 +324,7 @@ function AppShell() {
             </div>
           </header>
 
-          <Outlet context={{ activeChatId, setActiveChatId, refreshChats }} />
+          <Outlet context={{ activeChatId, setActiveChatId, refreshChats, selectedDatabaseConnectionId }} />
         </main>
       </div>
     </div>
@@ -312,7 +333,7 @@ function AppShell() {
 
 function ChatPage() {
   const { session } = useAuth();
-  const { activeChatId, setActiveChatId, refreshChats } = useShellContext();
+  const { activeChatId, setActiveChatId, refreshChats, selectedDatabaseConnectionId } = useShellContext();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [isWaiting, setIsWaiting] = useState(false);
@@ -366,7 +387,7 @@ function ChatPage() {
     setIsWaiting(true);
 
     try {
-      const response = await sendMessage(question, session.access_token, activeChatId);
+      const response = await sendMessage(question, session.access_token, activeChatId, selectedDatabaseConnectionId);
       if (response.chat?.id) {
         setActiveChatId(response.chat.id);
       }
@@ -722,6 +743,7 @@ interface ShellOutletContext {
   activeChatId: string | null;
   setActiveChatId: (chatId: string | null) => void;
   refreshChats: () => void;
+  selectedDatabaseConnectionId: string | null;
 }
 
 function useShellContext() {

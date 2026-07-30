@@ -113,21 +113,22 @@ class ChatStore:
         if not chat_id:
             return self.create_chat(organization_id, created_by_user_id, title=title)
 
-        chat = self.get_chat(chat_id, organization_id=organization_id)
+        chat = self.get_chat(chat_id, organization_id=organization_id, user_id=created_by_user_id)
         if not chat:
             raise LookupError("Chat not found")
         return chat
 
-    def get_chat(self, chat_id: str, organization_id: str) -> dict[str, Any] | None:
+    def get_chat(self, chat_id: str, organization_id: str, user_id: str) -> dict[str, Any] | None:
         statement = select(ChatSession).where(
             ChatSession.id == chat_id,
             ChatSession.organization_id == organization_id,
+            ChatSession.created_by_user_id == user_id,
         )
         with self.session_factory() as session:
             chat = session.scalar(statement)
             return self._chat_to_dict(chat) if chat else None
 
-    def list_chats(self, organization_id: str) -> list[dict[str, Any]]:
+    def list_chats(self, organization_id: str, user_id: str) -> list[dict[str, Any]]:
         latest_message_id = (
             select(ChatMessage.chat_id, func.max(ChatMessage.id).label("latest_id"))
             .group_by(ChatMessage.chat_id)
@@ -149,6 +150,7 @@ class ChatStore:
             .outerjoin(ChatMessage, ChatMessage.id == latest_message_id.c.latest_id)
             .outerjoin(message_counts, message_counts.c.chat_id == ChatSession.id)
             .where(ChatSession.organization_id == organization_id)
+            .where(ChatSession.created_by_user_id == user_id)
             .order_by(ChatSession.updated_at.desc())
         )
 
@@ -162,12 +164,13 @@ class ChatStore:
                 for chat, preview, message_count in session.execute(statement).all()
             ]
 
-    def get_messages(self, chat_id: str, organization_id: str) -> list[dict[str, Any]]:
+    def get_messages(self, chat_id: str, organization_id: str, user_id: str) -> list[dict[str, Any]]:
         statement = (
             select(ChatMessage)
             .join(ChatSession, ChatSession.id == ChatMessage.chat_id)
             .where(ChatMessage.chat_id == chat_id)
             .where(ChatSession.organization_id == organization_id)
+            .where(ChatSession.created_by_user_id == user_id)
             .order_by(ChatMessage.id.asc())
         )
         with self.session_factory() as session:
@@ -177,6 +180,7 @@ class ChatStore:
         self,
         chat_id: str,
         organization_id: str,
+        user_id: str,
         role: str,
         content: str,
     ) -> dict[str, Any]:
@@ -188,6 +192,7 @@ class ChatStore:
                 select(ChatSession).where(
                     ChatSession.id == chat_id,
                     ChatSession.organization_id == organization_id,
+                    ChatSession.created_by_user_id == user_id,
                 )
             )
             if not chat:
@@ -204,6 +209,7 @@ class ChatStore:
         self,
         chat_id: str,
         organization_id: str,
+        user_id: str,
         question: str,
     ) -> None:
         title = clean_title(question)
@@ -214,6 +220,7 @@ class ChatStore:
                 select(ChatSession).where(
                     ChatSession.id == chat_id,
                     ChatSession.organization_id == organization_id,
+                    ChatSession.created_by_user_id == user_id,
                 )
             )
             if not chat or chat.title != "New chat":

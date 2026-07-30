@@ -55,6 +55,7 @@ export function sendMessage(
   message: string,
   token: string,
   chatId?: string | null,
+  databaseConnectionId?: string | null,
 ): Promise<ChatResponse> {
   return requestJSON<ChatResponse>("/api/chat", {
     method: "POST",
@@ -62,6 +63,7 @@ export function sendMessage(
     body: JSON.stringify({
       question: message,
       chat_id: chatId,
+      database_connection_id: databaseConnectionId,
     }),
   });
 }

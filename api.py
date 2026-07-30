@@ -409,7 +409,7 @@ def test_database_connection(
 @app.get("/query-bot/api/chats")
 def list_chats(request: Request, auth: AuthContext = Depends(get_current_auth)):
     organization_id = require_organization(auth)
-    return {"chats": request.app.state.chat_store.list_chats(organization_id)}
+    return {"chats": request.app.state.chat_store.list_chats(organization_id, auth.user_id)}
 
 
 @app.post("/api/chats")
@@ -438,10 +438,13 @@ def get_chat(
 ):
     organization_id = require_organization(auth)
     chat_store: ChatStore = request.app.state.chat_store
-    chat = chat_store.get_chat(chat_id, organization_id=organization_id)
+    chat = chat_store.get_chat(chat_id, organization_id=organization_id, user_id=auth.user_id)
     if not chat:
         raise HTTPException(status_code=404, detail="Chat not found")
-    return {"chat": chat, "messages": chat_store.get_messages(chat_id, organization_id=organization_id)}
+    return {
+        "chat": chat,
+        "messages": chat_store.get_messages(chat_id, organization_id=organization_id, user_id=auth.user_id),
+    }
 
 
 @app.post("/api/chat")
@@ -467,14 +470,14 @@ def query_database(
     except LookupError:
         raise HTTPException(status_code=404, detail="Chat not found") from None
 
-    existing_messages = chat_store.get_messages(chat["id"], organization_id=organization_id)
+    existing_messages = chat_store.get_messages(chat["id"], organization_id=organization_id, user_id=auth.user_id)
     agent_messages = [{"role": message["role"], "content": message["content"]} for message in existing_messages]
     agent_messages.append({"role": "user", "content": question})
 
-    user_message = chat_store.add_message(chat["id"], organization_id, "user", question)
+    user_message = chat_store.add_message(chat["id"], organization_id, auth.user_id, "user", question)
     if len(existing_messages) == 0:
-        chat_store.rename_chat_from_first_message(chat["id"], organization_id, question)
-        chat = chat_store.get_chat(chat["id"], organization_id=organization_id) or chat
+        chat_store.rename_chat_from_first_message(chat["id"], organization_id, auth.user_id, question)
+        chat = chat_store.get_chat(chat["id"], organization_id=organization_id, user_id=auth.user_id) or chat
 
     connection_config = request.app.state.database_connection_store.get_agent_connection_config(
         auth,
@@ -487,7 +490,7 @@ def query_database(
         tenant_agent_runtime.dispose()
     serializable_result = jsonable_encoder(result)
     assistant_text = extract_assistant_text(serializable_result)
-    assistant_message = chat_store.add_message(chat["id"], organization_id, "assistant", assistant_text)
+    assistant_message = chat_store.add_message(chat["id"], organization_id, auth.user_id, "assistant", assistant_text)
 
     return JSONResponse(
         content=jsonable_encoder(
