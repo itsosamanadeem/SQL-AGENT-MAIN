@@ -10,6 +10,9 @@ import type {
   DatabaseConnectionTestResponse,
   OrganizationInvitation,
   InvitationPreview,
+  LLMIntegrationPayload,
+  LLMIntegrationResponse,
+  LLMIntegrationTestResponse,
   OrganizationMember,
   OrganizationRole,
   SignupPayload,
@@ -147,6 +150,48 @@ export function testDatabaseConnectionPayload(
     method: "POST",
     headers: buildHeaders({ token }),
     body: JSON.stringify(payload),
+  });
+}
+
+export function getLLMIntegration(token: string): Promise<LLMIntegrationResponse> {
+  return requestJSON<LLMIntegrationResponse>("/api/llm-integration", {
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function saveLLMIntegration(
+  token: string,
+  payload: LLMIntegrationPayload,
+): Promise<LLMIntegrationResponse> {
+  return requestJSON<LLMIntegrationResponse>("/api/llm-integration", {
+    method: "PUT",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteLLMIntegration(token: string): Promise<{ deleted: boolean; id?: string }> {
+  return requestJSON<{ deleted: boolean; id?: string }>("/api/llm-integration", {
+    method: "DELETE",
+    headers: buildHeaders({ token }),
+  });
+}
+
+export function testLLMIntegrationPayload(
+  token: string,
+  payload: LLMIntegrationPayload,
+): Promise<LLMIntegrationTestResponse> {
+  return requestJSON<LLMIntegrationTestResponse>("/api/llm-integration/test", {
+    method: "POST",
+    headers: buildHeaders({ token }),
+    body: JSON.stringify(payload),
+  });
+}
+
+export function testSavedLLMIntegration(token: string): Promise<LLMIntegrationTestResponse> {
+  return requestJSON<LLMIntegrationTestResponse>("/api/llm-integration/test-saved", {
+    method: "POST",
+    headers: buildHeaders({ token }),
   });
 }
 

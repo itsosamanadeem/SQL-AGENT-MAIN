@@ -106,6 +106,45 @@ export interface DatabaseConnectionTestResponse {
   detail?: string;
 }
 
+export type LLMProvider = "ollama" | "openai" | "gemini";
+
+export interface LLMIntegration {
+  id?: string | null;
+  organization_id?: string | null;
+  name: string;
+  provider: LLMProvider;
+  model: string;
+  api_key_configured: boolean;
+  base_url?: string | null;
+  temperature: number;
+  max_tokens?: number | null;
+  last_tested_at?: string | null;
+  last_test_status?: "success" | "failed" | string | null;
+  last_test_error?: string | null;
+}
+
+export interface LLMIntegrationPayload {
+  name: string;
+  provider: LLMProvider;
+  model?: string | null;
+  api_key?: string;
+  base_url?: string | null;
+  temperature: number;
+  max_tokens?: number | null;
+}
+
+export interface LLMIntegrationResponse {
+  integration: LLMIntegration;
+}
+
+export interface LLMIntegrationTestResponse {
+  status: "success" | "failed";
+  provider?: LLMProvider;
+  model?: string | null;
+  sample?: string;
+  detail?: string;
+}
+
 export type OrganizationRole = "owner" | "admin" | "member";
 
 export interface OrganizationMember {

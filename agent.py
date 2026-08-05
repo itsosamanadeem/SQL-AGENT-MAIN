@@ -1,4 +1,3 @@
-from langchain_ollama import ChatOllama
 import json
 import os
 import re
@@ -12,8 +11,21 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.sql import text
 from langchain.tools import tool
 from functools import lru_cache
+from langchain_ollama import ChatOllama
+
+try:
+    from langchain_google_genai import ChatGoogleGenerativeAI
+except ImportError:  # pragma: no cover - optional dependency guard
+    ChatGoogleGenerativeAI = None
+
+try:
+    from langchain_openai import ChatOpenAI
+except ImportError:  # pragma: no cover - optional dependency guard
+    ChatOpenAI = None
 
 load_dotenv()
+
+SUPPORTED_LLM_PROVIDERS = {"ollama", "openai", "gemini"}
 
 @dataclass(frozen=True)
 class AgentConnectionConfig:
@@ -27,6 +39,16 @@ class AgentConnectionConfig:
     trust_server_certificate: str = "no"
     default_schema: str = "dbo"
     allowed_views: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AgentLLMConfig:
+    provider: str = "ollama"
+    model: str | None = None
+    api_key: str | None = None
+    base_url: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
 
 
 @dataclass
@@ -282,11 +304,17 @@ IMPORTANT
 
 from langchain.agents import create_agent
 
-def create_database_agent(connection_config: AgentConnectionConfig | None = None):
-    return create_database_agent_runtime(connection_config).agent
+def create_database_agent(
+    connection_config: AgentConnectionConfig | None = None,
+    llm_config: AgentLLMConfig | None = None,
+):
+    return create_database_agent_runtime(connection_config, llm_config).agent
 
 
-def create_database_agent_runtime(connection_config: AgentConnectionConfig | None = None) -> DatabaseAgentRuntime:
+def create_database_agent_runtime(
+    connection_config: AgentConnectionConfig | None = None,
+    llm_config: AgentLLMConfig | None = None,
+) -> DatabaseAgentRuntime:
     database_manager = AgentDatabase(connection_config)
 
     @tool
@@ -337,14 +365,7 @@ def create_database_agent_runtime(connection_config: AgentConnectionConfig | Non
         except Exception as exc:
             return {"error": f"Failed to execute query: {exc}"}
 
-    llm = ChatOllama(
-        model=os.getenv("OLLAMA_MODEL", "qwen2.5:14b"),
-        base_url=os.getenv("OLLAMA_BASE_URL","http://localhost:11434"),
-        temperature=float(os.getenv("OLLAMA_TEMPERATURE", "0")),
-        num_predict=int(os.getenv("OLLAMA_NUM_PREDICT", "-1")),
-        verbose=os.getenv("OLLAMA_VERBOSE","true",).lower() == "true",
-        keep_alive="30m",
-    )
+    llm = create_chat_model(llm_config)
 
     agent = create_agent(
         model=llm,
@@ -352,3 +373,78 @@ def create_database_agent_runtime(connection_config: AgentConnectionConfig | Non
         system_prompt=system_prompt,
     )
     return DatabaseAgentRuntime(agent=agent, database=database_manager)
+
+
+def create_chat_model(llm_config: AgentLLMConfig | None = None):
+    config = llm_config or llm_config_from_environment()
+    provider = normalize_provider(config.provider)
+    temperature = config.temperature if config.temperature is not None else float(os.getenv("LLM_TEMPERATURE", "0"))
+
+    if provider == "openai":
+        if ChatOpenAI is None:
+            raise RuntimeError("Install langchain-openai to use the OpenAI provider.")
+        api_key = config.api_key or os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("OPENAI_API_KEY is required for the OpenAI provider.")
+        kwargs = {
+            "model": config.model or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+            "api_key": api_key,
+            "temperature": temperature,
+        }
+        base_url = config.base_url or os.getenv("OPENAI_BASE_URL")
+        if base_url:
+            kwargs["base_url"] = base_url
+        if config.max_tokens:
+            kwargs["max_tokens"] = config.max_tokens
+        return ChatOpenAI(**kwargs)
+
+    if provider == "gemini":
+        if ChatGoogleGenerativeAI is None:
+            raise RuntimeError("Install langchain-google-genai to use the Gemini provider.")
+        api_key = config.api_key or os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY or GOOGLE_API_KEY is required for the Gemini provider.")
+        kwargs = {
+            "model": config.model or os.getenv("GEMINI_MODEL", "gemini-1.5-flash"),
+            "google_api_key": api_key,
+            "temperature": temperature,
+        }
+        if config.max_tokens:
+            kwargs["max_output_tokens"] = config.max_tokens
+        return ChatGoogleGenerativeAI(**kwargs)
+
+    return ChatOllama(
+        model=config.model or os.getenv("OLLAMA_MODEL", "llama3.2:3b"),
+        base_url=config.base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
+        temperature=temperature,
+        num_predict=config.max_tokens if config.max_tokens is not None else int(os.getenv("OLLAMA_NUM_PREDICT", "-1")),
+        verbose=os.getenv("OLLAMA_VERBOSE", "true").lower() == "true",
+        keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
+    )
+
+
+def llm_config_from_environment() -> AgentLLMConfig:
+    provider = normalize_provider(os.getenv("LLM_PROVIDER", "ollama"))
+    return AgentLLMConfig(
+        provider=provider,
+        model=os.getenv(f"{provider.upper()}_MODEL") or os.getenv("LLM_MODEL"),
+        api_key=os.getenv(f"{provider.upper()}_API_KEY") or os.getenv("LLM_API_KEY"),
+        base_url=os.getenv(f"{provider.upper()}_BASE_URL") or os.getenv("LLM_BASE_URL"),
+        temperature=float(os.getenv("LLM_TEMPERATURE", os.getenv(f"{provider.upper()}_TEMPERATURE", "0"))),
+        max_tokens=parse_optional_int(os.getenv("LLM_MAX_TOKENS") or os.getenv(f"{provider.upper()}_MAX_TOKENS")),
+    )
+
+
+def normalize_provider(provider: str | None) -> str:
+    normalized = (provider or "ollama").strip().lower()
+    if normalized == "google":
+        normalized = "gemini"
+    if normalized not in SUPPORTED_LLM_PROVIDERS:
+        raise ValueError("LLM provider must be one of: gemini, openai, ollama.")
+    return normalized
+
+
+def parse_optional_int(value: str | None) -> int | None:
+    if value in (None, ""):
+        return None
+    return int(value)

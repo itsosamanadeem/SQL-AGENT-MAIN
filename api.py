@@ -15,12 +15,14 @@ try:
     from .auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from .chat_history import ChatStore
     from .database_connections import DatabaseConnectionStore
+    from .llm_integrations import LLMIntegrationStore
     from .organization_members import OrganizationMemberStore
 except ImportError:
     from agent import create_database_agent_runtime
     from auth import AuthContext, AuthStore, create_access_token, get_current_auth
     from chat_history import ChatStore
     from database_connections import DatabaseConnectionStore
+    from llm_integrations import LLMIntegrationStore
     from organization_members import OrganizationMemberStore
 
 load_dotenv()
@@ -82,6 +84,16 @@ class DatabaseConnectionUpdateRequest(BaseModel):
     allowed_views: list[str] | None = None
 
 
+class LLMIntegrationRequest(BaseModel):
+    name: str = Field(default="Organization LLM", min_length=1, max_length=120)
+    provider: str = "ollama"
+    model: str | None = Field(default=None, max_length=160)
+    api_key: str | None = Field(default=None, max_length=4096)
+    base_url: str | None = Field(default=None, max_length=512)
+    temperature: float = Field(default=0, ge=0, le=2)
+    max_tokens: int | None = Field(default=None, ge=1, le=200000)
+
+
 class InvitationCreateRequest(BaseModel):
     email: str
     role: str = "member"
@@ -136,6 +148,8 @@ async def lifespan(app: FastAPI):
     app.state.chat_store.setup()
     app.state.database_connection_store = DatabaseConnectionStore()
     app.state.database_connection_store.setup()
+    app.state.llm_integration_store = LLMIntegrationStore()
+    app.state.llm_integration_store.setup()
     app.state.organization_member_store = OrganizationMemberStore()
     app.state.organization_member_store.setup()
     yield
@@ -405,6 +419,52 @@ def test_database_connection(
     return request.app.state.database_connection_store.test_connection(auth, connection_id)
 
 
+@app.get("/api/llm-integration")
+@app.get("/query-bot/api/llm-integration")
+def get_llm_integration(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    require_organization(auth)
+    return {"integration": request.app.state.llm_integration_store.get_integration(auth)}
+
+
+@app.put("/api/llm-integration")
+@app.put("/query-bot/api/llm-integration")
+def upsert_llm_integration(
+    request: Request,
+    payload: LLMIntegrationRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    integration = request.app.state.llm_integration_store.upsert_integration(
+        auth,
+        request_payload(payload),
+    )
+    return {"integration": integration}
+
+
+@app.delete("/api/llm-integration")
+@app.delete("/query-bot/api/llm-integration")
+def delete_llm_integration(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    return request.app.state.llm_integration_store.delete_integration(auth)
+
+
+@app.post("/api/llm-integration/test")
+@app.post("/query-bot/api/llm-integration/test")
+def test_llm_integration_payload(
+    request: Request,
+    payload: LLMIntegrationRequest,
+    auth: AuthContext = Depends(get_current_auth),
+):
+    return request.app.state.llm_integration_store.test_integration_payload(
+        auth,
+        request_payload(payload),
+    )
+
+
+@app.post("/api/llm-integration/test-saved")
+@app.post("/query-bot/api/llm-integration/test-saved")
+def test_saved_llm_integration(request: Request, auth: AuthContext = Depends(get_current_auth)):
+    return request.app.state.llm_integration_store.test_integration(auth)
+
+
 @app.get("/api/chats")
 @app.get("/query-bot/api/chats")
 def list_chats(request: Request, auth: AuthContext = Depends(get_current_auth)):
@@ -483,7 +543,8 @@ def query_database(
         auth,
         connection_id=payload.database_connection_id,
     )
-    tenant_agent_runtime = create_database_agent_runtime(connection_config)
+    llm_config = request.app.state.llm_integration_store.get_agent_llm_config(auth)
+    tenant_agent_runtime = create_database_agent_runtime(connection_config, llm_config)
     try:
         result = tenant_agent_runtime.agent.invoke({"messages": agent_messages}) #type: ignore
     finally:

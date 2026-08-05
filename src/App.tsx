@@ -1,4 +1,19 @@
-import { CheckCircle2, LogOut, Menu, Moon, Search, Sun, UserCircle } from "lucide-react";
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Menu,
+  Moon,
+  RotateCcw,
+  Save,
+  Search,
+  Sun,
+  Trash2,
+  UserCircle,
+} from "lucide-react";
 import { createContext, ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   Navigate,
@@ -16,8 +31,29 @@ import { MessageBubble } from "./components/MessageBubble";
 import { OrganizationAdminDashboard } from "./components/OrganizationAdminDashboard";
 import { Sidebar } from "./components/Sidebar";
 import { TypingIndicator } from "./components/TypingIndicator";
-import { acceptOrganizationInvitation, getChat, getCurrentUser, listChats, login, previewOrganizationInvitation, sendMessage, signup } from "./lib/api";
-import type { AuthSession, ChatMessage, ChatSummary, InvitationPreview } from "./types/chat";
+import {
+  acceptOrganizationInvitation,
+  deleteLLMIntegration,
+  getChat,
+  getCurrentUser,
+  getLLMIntegration,
+  listChats,
+  login,
+  previewOrganizationInvitation,
+  saveLLMIntegration,
+  sendMessage,
+  signup,
+  testLLMIntegrationPayload,
+} from "./lib/api";
+import type {
+  AuthSession,
+  ChatMessage,
+  ChatSummary,
+  InvitationPreview,
+  LLMIntegrationPayload,
+  LLMIntegrationTestResponse,
+  LLMProvider,
+} from "./types/chat";
 
 const AUTH_STORAGE_KEY = "sql-agent-auth-session";
 const DATABASE_SELECTION_STORAGE_PREFIX = "sql-agent-selected-database";
@@ -446,21 +482,361 @@ function DatabaseConnectionsRoute() {
   return <DatabaseConnectionsDashboard token={session.access_token} user={session.user} />;
 }
 
+const defaultLLMForm: LLMIntegrationPayload = {
+  name: "Organization LLM",
+  provider: "ollama",
+  model: "llama3.2:3b",
+  api_key: "",
+  base_url: "http://localhost:11434",
+  temperature: 0,
+  max_tokens: null,
+};
+
+const providerDefaults: Record<LLMProvider, Pick<LLMIntegrationPayload, "model" | "base_url">> = {
+  ollama: { model: "llama3.2:3b", base_url: "http://localhost:11434" },
+  openai: { model: "gpt-4o-mini", base_url: "" },
+  gemini: { model: "gemini-1.5-flash", base_url: "" },
+};
+
 function SettingsPage() {
+  const { session } = useAuth();
+  const [form, setForm] = useState<LLMIntegrationPayload>(defaultLLMForm);
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [testResult, setTestResult] = useState<LLMIntegrationTestResponse | null>(null);
+  const canManage = session?.user.organization_role === "owner" || session?.user.organization_role === "admin";
+
+  useEffect(() => {
+    if (!session) return;
+    setIsLoading(true);
+    getLLMIntegration(session.access_token)
+      .then((response) => {
+        setForm({
+          name: response.integration.name,
+          provider: response.integration.provider,
+          model: response.integration.model,
+          api_key: "",
+          base_url: response.integration.base_url ?? providerDefaults[response.integration.provider].base_url,
+          temperature: response.integration.temperature,
+          max_tokens: response.integration.max_tokens ?? null,
+        });
+        setApiKeyConfigured(response.integration.api_key_configured);
+      })
+      .catch((requestError) => {
+        setError(requestError instanceof Error ? requestError.message : "Could not load LLM settings.");
+      })
+      .finally(() => setIsLoading(false));
+  }, [session]);
+
+  if (!session) return null;
+
+  function updateProvider(provider: LLMProvider) {
+    setForm({
+      ...form,
+      provider,
+      model: providerDefaults[provider].model,
+      base_url: providerDefaults[provider].base_url,
+      api_key: "",
+    });
+    setApiKeyConfigured(false);
+    setTestResult(null);
+    setNotice("");
+    setError("");
+  }
+
+  async function handleSave(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManage) return;
+    setIsSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await saveLLMIntegration(session.access_token, normalizeLLMForm(form));
+      setApiKeyConfigured(response.integration.api_key_configured);
+      setForm((current) => ({ ...current, api_key: "" }));
+      setNotice("LLM integration saved.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not save LLM integration.");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleTestDraft() {
+    if (!canManage) return;
+    if ((form.provider === "openai" || form.provider === "gemini") && !apiKeyConfigured && !form.api_key) {
+      setError("Enter an API key before testing this provider.");
+      return;
+    }
+    setIsTesting(true);
+    setError("");
+    setNotice("");
+    setTestResult(null);
+    try {
+      const result = await testLLMIntegrationPayload(session.access_token, normalizeLLMForm(form));
+      setTestResult(result);
+      setNotice(result.status === "success" ? "LLM test passed." : "LLM test failed.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not test LLM integration.");
+    } finally {
+      setIsTesting(false);
+    }
+  }
+
+  async function handleReset() {
+    if (!canManage) return;
+    const confirmed = window.confirm("Reset this organization to the Ollama fallback?");
+    if (!confirmed) return;
+    setError("");
+    setNotice("");
+    try {
+      await deleteLLMIntegration(session.access_token);
+      setForm(defaultLLMForm);
+      setApiKeyConfigured(false);
+      setTestResult(null);
+      setNotice("Ollama fallback restored.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not reset LLM integration.");
+    }
+  }
+
   return (
     <section className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 lg:px-10">
         <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] p-6 shadow-sm">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">User settings</p>
-          <h2 className="mt-2 text-2xl font-semibold">Preferences</h2>
-          <p className="mt-3 max-w-2xl text-sm leading-6 text-[rgb(var(--muted-strong))]">
-            Theme controls are already available in the header. This page is ready for font scale, color theme,
-            notification, and account preferences.
-          </p>
+          <div className="flex flex-col gap-4 border-b border-[rgb(var(--border))] pb-5 sm:flex-row sm:items-start sm:justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[rgb(var(--muted))]">
+                Organization AI
+              </p>
+              <h2 className="mt-2 text-2xl font-semibold">LLM Integration</h2>
+              <p className="mt-3 max-w-2xl text-sm leading-6 text-[rgb(var(--muted-strong))]">
+                Choose the model provider used by the SQL agent. If no cloud provider is configured, chats use Ollama.
+              </p>
+            </div>
+            <div className="inline-flex h-10 items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface-soft))] px-3 text-sm font-semibold text-[rgb(var(--muted-strong))]">
+              <Bot className="h-4 w-4" />
+              {canManage ? "Admin access" : "View only"}
+            </div>
+          </div>
+
+          {error && <LLMAlert tone="danger" message={error} />}
+          {notice && <LLMAlert tone={testResult?.status === "failed" ? "danger" : "success"} message={notice} />}
+
+          {isLoading ? (
+            <div className="mt-6 h-64 animate-pulse rounded-3xl bg-[rgb(var(--surface-soft))]" />
+          ) : (
+            <form onSubmit={handleSave} className="mt-6 space-y-5">
+              {!canManage && (
+                <LLMAlert
+                  tone="neutral"
+                  message="Your role can view the active LLM provider, but only owners and admins can change it."
+                />
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                {(["ollama", "openai", "gemini"] as LLMProvider[]).map((provider) => (
+                  <button
+                    key={provider}
+                    type="button"
+                    onClick={() => updateProvider(provider)}
+                    disabled={!canManage}
+                    className={`min-h-20 rounded-2xl border p-4 text-left transition disabled:opacity-60 ${
+                      form.provider === provider
+                        ? "border-blue-300 bg-blue-50 text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-100"
+                        : "border-[rgb(var(--border))] bg-[rgb(var(--surface-soft))]"
+                    }`}
+                  >
+                    <span className="block text-sm font-semibold">{providerLabel(provider)}</span>
+                    <span className="mt-1 block text-xs leading-5 text-[rgb(var(--muted))]">
+                      {providerDescription(provider)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-2">
+                <LLMTextField label="Integration name" value={form.name} onChange={(name) => setForm({ ...form, name })} disabled={!canManage} required />
+                <LLMTextField label="Model" value={form.model ?? ""} onChange={(model) => setForm({ ...form, model })} disabled={!canManage} required />
+                <LLMTextField
+                  label={apiKeyConfigured ? "API key override" : "API key"}
+                  type="password"
+                  value={form.api_key ?? ""}
+                  onChange={(api_key) => setForm({ ...form, api_key })}
+                  disabled={!canManage || form.provider === "ollama"}
+                  placeholder={form.provider === "ollama" ? "Not required for Ollama" : apiKeyConfigured ? "Leave blank to keep current key" : ""}
+                  required={canManage && form.provider !== "ollama" && !apiKeyConfigured}
+                />
+                <LLMTextField
+                  label="Base URL"
+                  value={form.base_url ?? ""}
+                  onChange={(base_url) => setForm({ ...form, base_url })}
+                  disabled={!canManage}
+                  placeholder={form.provider === "ollama" ? "http://localhost:11434" : "Optional"}
+                />
+                <LLMTextField
+                  label="Temperature"
+                  type="number"
+                  value={String(form.temperature)}
+                  onChange={(temperature) => setForm({ ...form, temperature: Number(temperature) })}
+                  disabled={!canManage}
+                  min={0}
+                  max={2}
+                  step={0.1}
+                />
+                <LLMTextField
+                  label="Max tokens"
+                  type="number"
+                  value={form.max_tokens ? String(form.max_tokens) : ""}
+                  onChange={(max_tokens) => setForm({ ...form, max_tokens: max_tokens ? Number(max_tokens) : null })}
+                  disabled={!canManage}
+                  placeholder="Provider default"
+                  min={1}
+                />
+              </div>
+
+              <div className="flex items-center gap-2 rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface-soft))] px-4 py-3 text-sm text-[rgb(var(--muted-strong))]">
+                <KeyRound className="h-4 w-4 text-[rgb(var(--muted))]" />
+                {form.provider === "ollama"
+                  ? "Ollama runs without an API key. The base URL is resolved from the backend server."
+                  : apiKeyConfigured
+                    ? "An encrypted API key is configured."
+                    : "No API key is configured yet."}
+              </div>
+
+              {testResult && (
+                <div className="rounded-3xl border border-[rgb(var(--border))] bg-[rgb(var(--surface-soft))] p-4">
+                  <div className="flex items-center gap-2 text-sm font-semibold">
+                    {testResult.status === "success" ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    ) : (
+                      <AlertCircle className="h-4 w-4 text-red-600" />
+                    )}
+                    Test result: {testResult.status}
+                  </div>
+                  <p className="mt-2 text-sm text-[rgb(var(--muted-strong))]">
+                    {testResult.status === "success" ? testResult.sample : testResult.detail}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse gap-3 border-t border-[rgb(var(--border))] pt-5 sm:flex-row sm:items-center sm:justify-between">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  disabled={!canManage || isSaving || isTesting}
+                  className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-red-200 px-4 text-sm font-semibold text-red-600 disabled:opacity-50 dark:border-red-900"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Use Ollama fallback
+                </button>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                  <button
+                    type="button"
+                    onClick={handleTestDraft}
+                    disabled={!canManage || isSaving || isTesting}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl border border-[rgb(var(--border))] px-4 text-sm font-semibold text-[rgb(var(--muted-strong))] transition hover:-translate-y-0.5 disabled:opacity-50"
+                  >
+                    {isTesting ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+                    Test provider
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!canManage || isSaving || isTesting}
+                    className="inline-flex h-11 items-center justify-center gap-2 rounded-2xl bg-[rgb(var(--primary))] px-5 text-sm font-semibold text-white shadow-lg shadow-blue-600/20 transition hover:-translate-y-0.5 disabled:opacity-50"
+                  >
+                    {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                    Save provider
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     </section>
   );
+}
+
+function normalizeLLMForm(form: LLMIntegrationPayload): LLMIntegrationPayload {
+  return {
+    ...form,
+    model: form.model?.trim() || providerDefaults[form.provider].model,
+    base_url: form.base_url?.trim() || null,
+    api_key: form.api_key?.trim() || "",
+    max_tokens: form.max_tokens || null,
+  };
+}
+
+function providerLabel(provider: LLMProvider) {
+  return {
+    ollama: "Ollama",
+    openai: "OpenAI",
+    gemini: "Gemini",
+  }[provider];
+}
+
+function providerDescription(provider: LLMProvider) {
+  return {
+    ollama: "Local default when cloud keys are not configured.",
+    openai: "Use an OpenAI API key and model name.",
+    gemini: "Use a Gemini API key and model name.",
+  }[provider];
+}
+
+function LLMTextField({
+  label,
+  value,
+  onChange,
+  type = "text",
+  disabled,
+  placeholder,
+  required,
+  min,
+  max,
+  step,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+  disabled?: boolean;
+  placeholder?: string;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+}) {
+  return (
+    <label className="block">
+      <span className="mb-2 block text-sm font-semibold">{label}</span>
+      <input
+        type={type}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={disabled}
+        placeholder={placeholder}
+        required={required}
+        min={min}
+        max={max}
+        step={step}
+        className="h-11 w-full rounded-2xl border border-[rgb(var(--border-strong))] bg-[rgb(var(--surface))] px-4 text-sm outline-none transition focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10 disabled:opacity-60"
+      />
+    </label>
+  );
+}
+
+function LLMAlert({ tone, message }: { tone: "success" | "danger" | "neutral"; message: string }) {
+  const styles = {
+    success: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
+    danger: "border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-200",
+    neutral: "border-[rgb(var(--border))] bg-[rgb(var(--surface-soft))] text-[rgb(var(--muted-strong))]",
+  }[tone];
+  return <div className={`mt-5 rounded-2xl border px-4 py-3 text-sm ${styles}`}>{message}</div>;
 }
 
 function AdminPage() {

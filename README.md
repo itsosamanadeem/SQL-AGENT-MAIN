@@ -22,6 +22,8 @@ The agent allows users to ask questions in plain English and automatically gener
 * PGVector database
 * Responsive web UI
 * Local LLM using Ollama
+* Organization-level LLM provider settings
+* OpenAI, Gemini, and Ollama provider support
 
 ---
 
@@ -49,6 +51,8 @@ The agent allows users to ask questions in plain English and automatically gener
 * Ollama
 * Llama 3.2
 * MXBAI Embed Large
+* OpenAI
+* Gemini
 
 ---
 
@@ -207,11 +211,37 @@ OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_TEMPERATURE=0
 OLLAMA_VERBOSE=False
 
+# LLM provider defaults
+LLM_PROVIDER=ollama
+LLM_TEMPERATURE=0
+OPENAI_MODEL=gpt-4o-mini
+OPENAI_API_KEY=
+GEMINI_MODEL=gemini-1.5-flash
+GEMINI_API_KEY=
+
 # Chat History
 CHAT_HISTORY_CONTEXT_LIMIT=12
 ```
 
 > **Note:** Never commit real passwords, API keys, or production connection details to GitHub. Keep them only in your local `.env` file.
+
+---
+
+# LLM Provider Setup
+
+The app defaults to Ollama. If an organization owner or admin does not configure OpenAI or Gemini in **Settings**, the SQL agent uses the local Ollama provider.
+
+Owners and admins can open **Settings → LLM Integration** to choose:
+
+* **Ollama** for local inference
+* **OpenAI** with an OpenAI API key
+* **Gemini** with a Gemini API key
+
+Cloud provider API keys are encrypted before storage and are never returned by the API. In production, set a stable `DATABASE_CONNECTION_KEY` Fernet key before saving database or LLM secrets:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
 
 ---
 

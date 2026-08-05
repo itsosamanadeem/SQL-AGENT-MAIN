@@ -7,6 +7,8 @@ langgraph
 langchain_community
 langchain-postgres
 langgraph-checkpoint-postgres 
+langchain-openai
+langchain-google-genai
 pandas
 langchain-ollama
 python-dotenv
