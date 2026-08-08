@@ -17,10 +17,7 @@ from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func, sel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-try:
-    from .connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
-except ImportError:
-    from connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
+from .connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
 
 load_dotenv()
 

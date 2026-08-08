@@ -10,25 +10,17 @@ from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-try:
-    from .agent import create_database_agent_runtime
-    from .auth import AuthContext, AuthStore, create_access_token, get_current_auth
-    from .chat_history import ChatStore
-    from .database_connections import DatabaseConnectionStore
-    from .llm_integrations import LLMIntegrationStore
-    from .organization_members import OrganizationMemberStore
-except ImportError:
-    from agent import create_database_agent_runtime
-    from auth import AuthContext, AuthStore, create_access_token, get_current_auth
-    from chat_history import ChatStore
-    from database_connections import DatabaseConnectionStore
-    from llm_integrations import LLMIntegrationStore
-    from organization_members import OrganizationMemberStore
+from .agent import create_database_agent_runtime
+from .auth import AuthContext, AuthStore, create_access_token, get_current_auth
+from .chat_history import ChatStore
+from .database_connections import DatabaseConnectionStore
+from .llm_integrations import LLMIntegrationStore
+from .organization_members import OrganizationMemberStore
 
 load_dotenv()
 
-BASE_DIR = Path(__file__).resolve().parent
-FRONTEND_DIST = BASE_DIR / "dist"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+FRONTEND_DIST = PROJECT_ROOT / "dist"
 
 
 class ChatRequest(BaseModel):
@@ -180,7 +172,13 @@ def serve_index():
     index_file = FRONTEND_DIST / "index.html"
     if index_file.exists():
         return FileResponse(index_file)
-    return FileResponse(BASE_DIR / "index.html")
+    return FileResponse(PROJECT_ROOT / "index.html")
+
+
+@app.get("/api/health", include_in_schema=False)
+@app.get("/query-bot/api/health", include_in_schema=False)
+def health_check():
+    return {"status": "ok"}
 
 
 @app.post("/api/auth/signup", response_model=TokenResponse)
@@ -574,4 +572,4 @@ def get_me(auth: AuthContext = Depends(get_current_auth)):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=False)
+    uvicorn.run("app.api:app", host="0.0.0.0", port=8000, reload=False)

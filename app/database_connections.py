@@ -15,14 +15,9 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, Stri
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
-try:
-    from .auth import AuthContext
-    from .agent import AgentConnectionConfig
-    from .connector import Base, DatabaseConnector, app_db
-except ImportError:
-    from auth import AuthContext
-    from agent import AgentConnectionConfig
-    from connector import Base, DatabaseConnector, app_db
+from .agent import AgentConnectionConfig
+from .auth import AuthContext
+from .connector import Base, DatabaseConnector, app_db
 
 load_dotenv()
 

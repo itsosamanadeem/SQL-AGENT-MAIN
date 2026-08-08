@@ -6,10 +6,7 @@ from dotenv import load_dotenv
 from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, func, select
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-try:
-    from .connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
-except ImportError:
-    from connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
+from .connector import Base, DatabaseConnector, app_db, build_postgres_db_uri
 
 load_dotenv()
 

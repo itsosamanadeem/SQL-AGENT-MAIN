@@ -79,20 +79,37 @@ The agent allows users to ask questions in plain English and automatically gener
 
 ---
 
-# Project Structure
+## Project Structure
 
 ```text
 .
-├── api.py
-├── agent.py
+├── app/
+│   ├── api.py
+│   ├── agent.py
+│   ├── auth.py
+│   ├── chat_history.py
+│   ├── connector.py
+│   ├── database_connections.py
+│   ├── llm_integrations.py
+│   └── organization_members.py
+├── migrations/
+│   ├── env.py
+│   └── versions/
+├── src/
+│   ├── components/
+│   ├── lib/
+│   └── main.tsx
+├── index.html
+├── package.json
 ├── requirements.txt
 ├── Dockerfile
-├── docker-compose.yml
-├── .env
-├── static/
-├── postgres_data/
+├── docker-compose.yaml
+├── alembic.ini
+├── .env.example
 └── README.md
 ```
+
+The production backend entrypoint is `app.api:app`. The React frontend builds to `dist/` and is served by FastAPI in the production container.
 
 ---
 
@@ -240,51 +257,80 @@ Owners and admins can open **Settings → LLM Integration** to choose:
 Cloud provider API keys are encrypted before storage and are never returned by the API. In production, set a stable `DATABASE_CONNECTION_KEY` Fernet key before saving database or LLM secrets:
 
 ```bash
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
 ---
 
-# Docker
+## Production Docker
 
-Build the project
+Build and run the API, web UI, and PostgreSQL/PGVector database:
 
 ```bash
 docker compose up --build
 ```
 
-Run in the background
+Run in the background:
 
 ```bash
 docker compose up -d
 ```
 
-Stop containers
+Before using production data, run migrations against the database:
+
+```bash
+docker compose exec app alembic upgrade head
+```
+
+Health check:
+
+```bash
+curl http://localhost:8000/api/health
+```
+
+Stop containers:
 
 ```bash
 docker compose down
 ```
 
+Production notes:
+
+* Keep `APP_ENV=production`.
+* Keep `DB_AUTO_CREATE_TABLES=false`; use Alembic migrations.
+* Set strong values for `AUTH_JWT_SECRET`, `DATABASE_CONNECTION_KEY`, SMTP credentials, and provider API keys.
+* The compose file binds PostgreSQL to localhost on `${PGVECTOR_PORT:-5435}` and lets the app reach it internally at `db:5432`.
+* `postgres_data/` is local persistent database storage and is intentionally ignored by git and Docker build context.
+
 ---
 
-# Running Without Docker
+## Local Development
 
-Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-Run the API
+Install Python dependencies:
 
 ```bash
-uvicorn api:app --reload
+python3 -m pip install -r requirements.txt
 ```
 
-The API will be available at
+Install frontend dependencies and build assets:
 
+```bash
+npm ci
+npm run build
 ```
-http://localhost:8000
+
+Run the API:
+
+```bash
+python3 -m uvicorn app.api:app --reload
+```
+
+The application will be available at `http://localhost:8000`.
+
+For frontend-only development:
+
+```bash
+npm run dev
 ```
 
 ---
@@ -338,19 +384,14 @@ The SQL execution tool enforces:
 
 ---
 
-# Future Improvements
+## Future Improvements
 
-* Authentication
-* Role-based access control
 * Query visualization
 * CSV export
 * Chart generation
-* Multi-database support
 * Embedding-based schema retrieval
 * Redis caching
 * Streaming responses
-* Conversation management
-* Chat history sidebar
 
 ---
 

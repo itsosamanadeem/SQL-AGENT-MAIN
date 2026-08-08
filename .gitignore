@@ -3,7 +3,6 @@
 .venv
 .agents
 postgres_data/
-.dockerignore
 .env
 reverse proxy.txt
 

@@ -14,16 +14,10 @@ from sqlalchemy import DateTime, ForeignKey, Index, String, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-try:
-    from .auth import AuthContext, Organization, OrganizationMember, UserAccount, normalize_email
-    from .chat_history import ChatSession
-    from .connector import Base, DatabaseConnector, app_db
-    from .database_connections import OrganizationDatabaseConnection
-except ImportError:
-    from auth import AuthContext, Organization, OrganizationMember, UserAccount, normalize_email
-    from chat_history import ChatSession
-    from connector import Base, DatabaseConnector, app_db
-    from database_connections import OrganizationDatabaseConnection
+from .auth import AuthContext, Organization, OrganizationMember, UserAccount, normalize_email
+from .chat_history import ChatSession
+from .connector import Base, DatabaseConnector, app_db
+from .database_connections import OrganizationDatabaseConnection
 
 OWNER = "owner"
 ADMIN = "admin"

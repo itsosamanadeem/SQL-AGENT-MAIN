@@ -1,29 +1,48 @@
 services:
-  # app:
-  #   build: .
-  #   container_name: sql-agent-api
-  #   env_file:
-  #     - .env
-  #   environment:
-  #     PGVECTOR_HOST: db
-  #   ports:
-  #     - "8000:8000"
-  #   depends_on:
-  #     - db
-  #   restart: unless-stopped
+  app:
+    build: .
+    container_name: sql-agent-api
+    env_file:
+      - .env
+    environment:
+      APP_ENV: production
+      PGVECTOR_HOST: db
+      PGVECTOR_PORT: 5432
+      DB_AUTO_CREATE_TABLES: "false"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    cpus: 2.0
+    mem_limit: 4g
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
 
   db:
     image: pgvector/pgvector:pg16
     container_name: PGVector
-    command: ["postgres", "-c", "port=${PGVECTOR_PORT:-5435}"]
     environment:
       POSTGRES_DB: ${PGVECTOR_DB:-postgres}
       POSTGRES_USER: ${PGVECTOR_USER:-postgres}
       POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-postgres}
     ports:
-      - "127.0.0.1:${PGVECTOR_PORT:-5435}:${PGVECTOR_PORT:-5435}"
+      - "127.0.0.1:${PGVECTOR_PORT:-5435}:5432"
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     cpus: 2.0
     mem_limit: 4g
     pids_limit: 256

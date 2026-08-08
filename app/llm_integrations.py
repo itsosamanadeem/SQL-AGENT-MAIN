@@ -9,16 +9,10 @@ from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Te
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, mapped_column
 
-try:
-    from .agent import AgentLLMConfig, normalize_provider
-    from .auth import AuthContext
-    from .connector import Base, DatabaseConnector, app_db
-    from .database_connections import build_connection_cipher, require_admin, require_org, sanitize_error
-except ImportError:
-    from agent import AgentLLMConfig, normalize_provider
-    from auth import AuthContext
-    from connector import Base, DatabaseConnector, app_db
-    from database_connections import build_connection_cipher, require_admin, require_org, sanitize_error
+from .agent import AgentLLMConfig, normalize_provider
+from .auth import AuthContext
+from .connector import Base, DatabaseConnector, app_db
+from .database_connections import build_connection_cipher, require_admin, require_org, sanitize_error
 
 
 class OrganizationLLMIntegration(Base):
@@ -332,10 +326,7 @@ def default_ollama_public_config() -> dict[str, Any]:
 
 
 def test_llm_config(config: AgentLLMConfig) -> dict[str, Any]:
-    try:
-        from .agent import create_chat_model
-    except ImportError:
-        from agent import create_chat_model
+    from .agent import create_chat_model
 
     model = create_chat_model(config)
     response = model.invoke("Reply with exactly: ok")

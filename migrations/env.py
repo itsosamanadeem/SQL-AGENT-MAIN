@@ -5,13 +5,10 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from connector import Base, build_postgres_db_uri
+from app.connector import Base, build_postgres_db_uri
 
 # Import models so SQLAlchemy metadata is complete for autogenerate.
-import auth  # noqa: F401
-import chat_history  # noqa: F401
-import database_connections  # noqa: F401
-import organization_members  # noqa: F401
+from app import auth, chat_history, database_connections, llm_integrations, organization_members  # noqa: F401
 
 config = context.config
 
