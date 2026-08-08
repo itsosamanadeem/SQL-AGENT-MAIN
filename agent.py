@@ -33,9 +33,11 @@ class AgentConnectionConfig:
     host: str
     port: int
     database_name: str
+    database_type: str
     username: str
     password: str
     encrypt: str = "yes"
+    driver: str
     trust_server_certificate: str = "no"
     default_schema: str = "dbo"
     allowed_views: tuple[str, ...] = ()
@@ -64,48 +66,51 @@ class AgentDatabase:
     def __init__(self, connection_config: AgentConnectionConfig | None = None):
         self.connection_config = connection_config
         self.engine = self._create_engine()
-
+        
     def _build_database_url(self) -> URL:
         if self.connection_config:
-            return URL.create(
-                drivername="mssql+pyodbc",
-                username=self.connection_config.username,
-                password=self.connection_config.password,
-                host=self.connection_config.host,
-                port=self.connection_config.port,
-                database=self.connection_config.database_name,
-                query={
-                    "driver": self.connection_config.driver,
-                    "Encrypt": self.connection_config.encrypt,
-                    "TrustServerCertificate": self.connection_config.trust_server_certificate,
-                },
-            )
+            if self.connection_config.database_type.lower() == "sqlserver":
+                return URL.create(
+                    drivername="mssql+pyodbc",
+                    username=self.connection_config.username,
+                    password=self.connection_config.password,
+                    host=self.connection_config.host,
+                    port=self.connection_config.port,
+                    database=self.connection_config.database_name,
+                    query={
+                        "driver": self.connection_config.driver,
+                        "Encrypt": self.connection_config.encrypt,
+                        "TrustServerCertificate": self.connection_config.trust_server_certificate,
+                    },
+                )
+            
+            if self.connection_config.database_type.lower() == "postgresql":
+                return URL.create(
+                    drivername="postgresql+psycopg",
+                    username=self.connection_config.username,
+                    password=self.connection_config.password,
+                    host=self.connection_config.host,
+                    port=self.connection_config.port,
+                    database=self.connection_config.database_name,
+                )
 
-        driver = os.getenv("DB_DRIVER", "ODBC Driver 18 for SQL Server")
-        host = os.getenv("DB_HOST", "localhost")
-        port = int(os.getenv("DB_PORT", "1433"))
-        database = os.getenv("DB_NAME")
-        user = os.getenv("DB_USER")
-        password = os.getenv("DB_PASSWORD")
-        encrypt = os.getenv("DB_ENCRYPT", "no")
-        trust_cert = os.getenv("DB_TRUST_SERVER_CERTIFICATE", "yes")
+            if self.connection_config.database_type.lower() == "mysql":
+                return URL.create(
+                    drivername="mysql+pymysql",
+                    username=self.connection_config.username,
+                    password=self.connection_config.password,
+                    host=self.connection_config.host,
+                    port=self.connection_config.port,
+                    database=self.connection_config.database_name,
+                )
+            if self.connection_config.database_type.lower() == "sqlite":
+                return URL.create(
+                    drivername="sqlite+pysqlite",
+                    database=self.connection_config.database_name,
+                )
+                
 
-        if not all([database, user, password]):
-            raise ValueError("DB_NAME, DB_USER, and DB_PASSWORD must be set")
-
-        return URL.create(
-            drivername="mssql+pyodbc",
-            username=user,
-            password=password,
-            host=host,
-            port=port,
-            database=database,
-            query={
-                "driver": driver,
-                "Encrypt": encrypt,
-                "TrustServerCertificate": trust_cert,
-            },
-        )
+        raise ValueError(f"Missing or unsupported database configuration: {self.connection_config}")
 
     def _create_engine(self) -> Engine:
         return create_engine(
@@ -114,6 +119,9 @@ class AgentDatabase:
             pool_recycle=1800,
         )
 
+    def get_dialect(self) -> str:
+        return self.engine.dialect.name
+    
     def get_available_views(
         self,
         schema: Optional[str] = "dbo",
@@ -265,43 +273,6 @@ class AgentDatabase:
         schema, view = cls._split_view_name(view_name, default_schema)
         return f"{schema}.{view}"
 
-system_prompt = """
-You are an agent designed to interact with a SQL database.
-Given an input question, create a syntactically correct {dialect} query to run,
-then look at the results of the query and return the answer. Unless the user
-specifies a specific number of examples they wish to obtain, always limit your
-query to at most {top_k} results.
-
-You can order the results by a relevant column to return the most interesting
-examples in the database. Never query for all the columns from a specific table,
-only ask for the relevant columns given the question.
-
-You MUST double check your query before executing it. If you get an error while
-executing a query, rewrite the query and try again.
-
-DO NOT make any DML statements (INSERT, UPDATE, DELETE, DROP etc.) to the
-database.
-
-To start you should ALWAYS look at the tables in the database to see what you
-can query. Do NOT skip this step.
-
-Then you should query the schema of the most relevant tables.
-
-******************
-IMPORTANT
-******************
-- you MUST user ItemName in the answer when asking about products.
-- ALWAYS use DISTINCT.
-- ALWAYS show revenue in PKR until asked explicitly for another currency
-- ALWAYS answer in English.
-- ALWAYS use ProductLayer1 when asked about product.
-- ALWAYS use ProductLayer2 when asked about product subcategory.
-""".format(
-    dialect="mssql",
-    top_k=5,
-)
-
-
 from langchain.agents import create_agent
 
 def create_database_agent(
@@ -311,12 +282,37 @@ def create_database_agent(
     return create_database_agent_runtime(connection_config, llm_config).agent
 
 
-def create_database_agent_runtime(
-    connection_config: AgentConnectionConfig | None = None,
-    llm_config: AgentLLMConfig | None = None,
-) -> DatabaseAgentRuntime:
+def create_database_agent_runtime(connection_config: AgentConnectionConfig | None = None,llm_config: AgentLLMConfig | None = None) -> DatabaseAgentRuntime:
     database_manager = AgentDatabase(connection_config)
+    
+    dialect = database_manager.get_dialect()
+    
+    system_prompt = """
+    You are an agent designed to interact with a SQL database.
+    Given an input question, create a syntactically correct {dialect} query to run,
+    then look at the results of the query and return the answer. Unless the user
+    specifies a specific number of examples they wish to obtain, always limit your
+    query to at most {top_k} results.
 
+    You can order the results by a relevant column to return the most interesting
+    examples in the database. Never query for all the columns from a specific table,
+    only ask for the relevant columns given the question.
+
+    You MUST double check your query before executing it. If you get an error while
+    executing a query, rewrite the query and try again.
+
+    DO NOT make any DML statements (INSERT, UPDATE, DELETE, DROP etc.) to the
+    database.
+
+    To start you should ALWAYS look at the tables in the database to see what you
+    can query. Do NOT skip this step.
+
+    Then you should query the schema of the most relevant tables.
+
+    """.format(
+        dialect=dialect,
+        top_k=5,
+    )
     @tool
     def get_available_views(db_schema: str = "dbo") -> dict:
         """

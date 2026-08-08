@@ -27,7 +27,7 @@ except ImportError:
 load_dotenv()
 
 ADMIN_ROLES = {"owner", "admin"}
-SUPPORTED_DATABASE_TYPES = {"sqlserver"}
+SUPPORTED_DATABASE_TYPES = {"sqlserver","postgresql", "mysql", "mariadb", "oracle", "sqlite"}
 VIEW_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 
 
@@ -219,6 +219,7 @@ class DatabaseConnectionStore:
             return result
 
     def test_connection_payload(self, auth: AuthContext, payload: dict[str, Any]) -> dict[str, Any]:
+        # raise ValueError("This is the payload", payload)
         require_admin(auth)
         require_org(auth)
         values = validate_connection_payload(payload, require_password=True)
@@ -227,6 +228,7 @@ class DatabaseConnectionStore:
             host=values["host"],
             port=values["port"],
             database_name=values["database_name"],
+            database_type=values["database_type"],
             username=values["username"],
             password=values["password"],
             encrypt=values["encrypt"],
@@ -245,11 +247,7 @@ class DatabaseConnectionStore:
         except Exception as exc:
             return {"status": "failed", "detail": sanitize_error(str(exc))}
 
-    def get_agent_connection_config(
-        self,
-        auth: AuthContext,
-        connection_id: str | None = None,
-    ) -> AgentConnectionConfig:
+    def get_agent_connection_config(self,auth: AuthContext,connection_id: str | None = None) -> AgentConnectionConfig:
         organization_id = require_org(auth)
         with self.session_factory() as session:
             if connection_id:
@@ -268,14 +266,15 @@ class DatabaseConnectionStore:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="No active database connection is configured for this organization.",
                 )
-            if connection.database_type != "sqlserver":
-                raise HTTPException(status_code=422, detail="Only SQL Server connections are supported right now.")
+            if connection.database_type not in SUPPORTED_DATABASE_TYPES:
+                raise HTTPException(status_code=422, detail="Only supported database types are allowed.")
 
             return AgentConnectionConfig(
                 driver=connection.driver,
                 host=connection.host,
                 port=connection.port,
                 database_name=connection.database_name,
+                database_type=connection.database_type,
                 username=connection.username,
                 password=self.decrypt_password(connection.encrypted_password),
                 encrypt=connection.encrypt,
@@ -294,14 +293,15 @@ class DatabaseConnectionStore:
             raise RuntimeError("Database connection password could not be decrypted.") from None
 
     def _test_sqlserver_connection(self, connection: OrganizationDatabaseConnection) -> list[str]:
-        if connection.database_type != "sqlserver":
-            raise ValueError("Only SQL Server connections are supported right now.")
+        if connection.database_type not in SUPPORTED_DATABASE_TYPES:
+            raise ValueError("Only supported database types are allowed.")
 
         config = AgentConnectionConfig(
             driver=connection.driver,
             host=connection.host,
             port=connection.port,
             database_name=connection.database_name,
+            database_type=connection.database_type,
             username=connection.username,
             password=self.decrypt_password(connection.encrypted_password),
             encrypt=connection.encrypt,
@@ -314,9 +314,9 @@ class DatabaseConnectionStore:
     @staticmethod
     def _test_sqlserver_config(config: AgentConnectionConfig) -> list[str]:
         engine = create_engine(
-            build_sqlserver_url_from_config(config),
+            build_database_url_from_config(config),
             pool_pre_ping=True,
-            connect_args={"timeout": int(os.getenv("CUSTOMER_DB_CONNECT_TIMEOUT", "8"))},
+            connect_args=build_connect_args(config.database_type),
         )
         try:
             inspector = inspect(engine)
@@ -407,27 +407,51 @@ def build_sqlserver_url(connection: OrganizationDatabaseConnection, password: st
     )
 
 
-def build_sqlserver_url_from_config(config: AgentConnectionConfig) -> URL:
-    return URL.create(
-        drivername="mssql+pyodbc",
-        username=config.username,
-        password=config.password,
-        host=config.host,
-        port=config.port,
-        database=config.database_name,
-        query={
-            "driver": config.driver,
-            "Encrypt": config.encrypt,
-            "TrustServerCertificate": config.trust_server_certificate,
-        },
-    )
+def build_database_url_from_config(config):
+    if config.database_type == "sqlserver":
+        return URL.create(
+            "mssql+pyodbc",
+            username=config.username,
+            password=config.password,
+            host=config.host,
+            port=config.port,
+            database=config.database_name,
+            query={
+                "driver": config.driver or "ODBC Driver 18 for SQL Server",
+                "Encrypt": config.encrypt,
+                "TrustServerCertificate": config.trust_server_certificate,
+            },
+        )
 
+    if config.database_type == "postgresql":
+        return URL.create(
+            "postgresql+psycopg",
+            username=config.username,
+            password=config.password,
+            host=config.host,
+            port=config.port or 5432,
+            database=config.database_name,
+        )
 
-def validate_connection_payload(
-    payload: dict[str, Any],
-    require_password: bool,
-    partial: bool = False,
-) -> dict[str, Any]:
+    if config.database_type == "mysql":
+        return URL.create(
+            "mysql+pymysql",
+            username=config.username,
+            password=config.password,
+            host=config.host,
+            port=config.port or 3306,
+            database=config.database_name,
+        )
+
+    if config.database_type == "sqlite":
+        return URL.create(
+            "sqlite",
+            database=config.database_name,
+        )
+
+    raise ValueError(f"Unsupported database type: {config.database_type}")
+
+def validate_connection_payload(payload: dict[str, Any],require_password: bool,partial: bool = False) -> dict[str, Any]:
     values: dict[str, Any] = {}
 
     def get_text(field: str, default: str | None = None, max_length: int = 255) -> str | None:
@@ -441,7 +465,7 @@ def validate_connection_payload(
             return default if not partial else None
         return cleaned[:max_length]
 
-    required_fields = ["name", "host", "database_name", "username"]
+    required_fields = ["name", "host", "database_name", "username", "encrypt", "trust_server_certificate"]
     if not partial:
         missing = [field for field in required_fields if not get_text(field)]
         if missing:
@@ -449,20 +473,22 @@ def validate_connection_payload(
 
     for field, max_length in {
         "name": 120,
+        "database_type": 32,
         "host": 255,
         "database_name": 160,
         "username": 160,
         "driver": 120,
+        "encrypt": 12,
+        "trust_server_certificate": 12,
         "default_schema": 128,
     }.items():
         value = get_text(field, max_length=max_length)
         if value is not None:
             values[field] = value
-
-    values.setdefault("database_type", get_text("database_type", "sqlserver", 32) or "sqlserver")
-    values.setdefault("driver", os.getenv("DB_DRIVER", "ODBC Driver 18 for SQL Server"))
-    values.setdefault("default_schema", "dbo")
-
+            
+    if values.get('driver') is None:
+        values['driver'] = ""
+    
     if values.get("database_type") not in SUPPORTED_DATABASE_TYPES:
         raise HTTPException(status_code=422, detail="Only SQL Server database connections are supported right now.")
 
@@ -475,13 +501,14 @@ def validate_connection_payload(
             raise HTTPException(status_code=422, detail="Port must be between 1 and 65535.")
         values["port"] = port
 
-    for field, default in {"encrypt": "yes", "trust_server_certificate": "no"}.items():
-        value = get_text(field, default, 12)
-        if value is not None:
-            lowered = value.lower()
-            if lowered not in {"yes", "no", "true", "false"}:
-                raise HTTPException(status_code=422, detail=f"{field} must be yes/no or true/false.")
-            values[field] = lowered
+    # if payload.get('database_type') == 'sqlserver':
+    # for field, default in {"encrypt": "yes", "trust_server_certificate": "no"}.items():
+    #     value = get_text(field, default, 12)
+    #     if value is not None:
+    #         lowered = value.lower()
+    #         if lowered not in {"yes", "no", "true", "false"}:
+    #             raise HTTPException(status_code=422, detail=f"{field} must be yes/no or true/false.")
+    #         values[field] = lowered
 
     if "allowed_views" in payload or not partial:
         values["allowed_views"] = normalize_allowed_views(payload.get("allowed_views", []))
@@ -495,7 +522,7 @@ def validate_connection_payload(
             raise HTTPException(status_code=422, detail="Database password is too long.")
         if password_value:
             values["password"] = password_value
-
+    # raise ValueError("This is the payload", values)
     return values
 
 
@@ -518,6 +545,22 @@ def normalize_allowed_views(value: Any) -> list[str]:
             views.append(view)
     return views[:500]
 
+def build_connect_args(database_type: str) -> dict:
+    timeout = int(os.getenv("CUSTOMER_DB_CONNECT_TIMEOUT", "8"))
+
+    if database_type == "postgresql":
+        return {"connect_timeout": timeout}
+
+    if database_type in {"mysql", "mariadb"}:
+        return {"connect_timeout": timeout}
+
+    if database_type == "sqlite":
+        return {"check_same_thread": False}
+
+    if database_type == "sqlserver":
+        return {"timeout": timeout}
+
+    return {}
 
 def require_org(auth: AuthContext) -> str:
     if not auth.organization_id:

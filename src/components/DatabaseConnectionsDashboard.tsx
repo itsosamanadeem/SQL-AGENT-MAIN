@@ -43,10 +43,10 @@ const emptyForm: FormState = {
   database_name: "",
   username: "",
   password: "",
-  driver: "ODBC Driver 18 for SQL Server",
+  driver: "",
   encrypt: "yes",
   trust_server_certificate: "no",
-  default_schema: "dbo",
+  default_schema: "",
   allowed_views: [],
 };
 
@@ -366,7 +366,7 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
                 value={form.database_type}
                 onChange={(database_type) => setForm({ ...form, database_type: database_type as "sqlserver" })}
                 disabled={!canManage}
-                options={[["sqlserver", "SQL Server"]]}
+                options={[["sqlserver", "SQL Server"],["postgresql", "PostgreSQL"],["mysql", "MySQL"],["mariadb", "MariaDB"],["oracle", "Oracle"],["sqlite", "SQLite"]]}
               />
               <TextField label="Host" value={form.host} onChange={(host) => setForm({ ...form, host })} disabled={!canManage} required />
               <TextField
@@ -389,7 +389,7 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
                 required={!selectedConnection}
               />
               <TextField label="Default schema" value={form.default_schema} onChange={(default_schema) => setForm({ ...form, default_schema })} disabled={!canManage} required />
-              <TextField label="ODBC driver" value={form.driver} onChange={(driver) => setForm({ ...form, driver })} disabled={!canManage} required />
+              <TextField label="ODBC driver" value={form.driver} onChange={(driver) => setForm({ ...form, driver })} disabled={!canManage} />
               <div className="grid grid-cols-2 gap-3">
                 <SelectField
                   label="Encrypt"
@@ -407,7 +407,10 @@ export function DatabaseConnectionsDashboard({ token, user }: DatabaseConnection
                   disabled={!canManage}
                   options={[["no", "No"], ["yes", "Yes"]]}
                 />
-              </div>
+            </div>
+              {/* {form.database_type === "sqlserver" && (
+
+              )} */}
             </div>
 
             <label className="mt-4 block">

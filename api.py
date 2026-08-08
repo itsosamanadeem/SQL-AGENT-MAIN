@@ -57,11 +57,11 @@ class LoginRequest(BaseModel):
 class DatabaseConnectionRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     database_type: str = "sqlserver"
-    host: str = Field(min_length=1, max_length=255)
-    port: int = Field(default=1433, ge=1, le=65535)
+    host: str = Field(default="", max_length=255)
+    port: int = Field(default=1433, ge=0, le=65535)
     database_name: str = Field(min_length=1, max_length=160)
-    username: str = Field(min_length=1, max_length=160)
-    password: str = Field(min_length=1, max_length=2048)
+    username: str = Field(default="", max_length=160)
+    password: str | None = Field(default=None, max_length=2048)
     driver: str = "ODBC Driver 18 for SQL Server"
     encrypt: str = "yes"
     trust_server_certificate: str = "no"
@@ -73,7 +73,7 @@ class DatabaseConnectionUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     database_type: str | None = None
     host: str | None = Field(default=None, min_length=1, max_length=255)
-    port: int | None = Field(default=None, ge=1, le=65535)
+    port: int | None = Field(default=None, ge=0, le=65535)
     database_name: str | None = Field(default=None, min_length=1, max_length=160)
     username: str | None = Field(default=None, min_length=1, max_length=160)
     password: str | None = Field(default=None, min_length=1, max_length=2048)
