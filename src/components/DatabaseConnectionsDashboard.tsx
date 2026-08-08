@@ -46,7 +46,7 @@ const emptyForm: FormState = {
   driver: "",
   encrypt: "yes",
   trust_server_certificate: "no",
-  default_schema: "",
+  default_schema: "public",
   allowed_views: [],
 };
 
