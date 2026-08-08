@@ -158,6 +158,21 @@ if (FRONTEND_DIST / "assets").exists():
     )
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+@app.get("/query-bot/favicon.ico", include_in_schema=False)
+def serve_favicon():
+    icon_candidates = [
+        FRONTEND_DIST / "favicon.ico",
+        FRONTEND_DIST / "favicon.svg",
+        PROJECT_ROOT / "public" / "favicon.svg",
+    ]
+    for icon_file in icon_candidates:
+        if icon_file.exists():
+            media_type = "image/svg+xml" if icon_file.suffix == ".svg" else "image/x-icon"
+            return FileResponse(icon_file, media_type=media_type)
+    raise HTTPException(status_code=404, detail="Favicon not found")
+
+
 @app.get("/", include_in_schema=False)
 @app.get("/signin", include_in_schema=False)
 @app.get("/signup", include_in_schema=False)
