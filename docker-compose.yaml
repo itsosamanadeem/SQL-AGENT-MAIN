@@ -8,7 +8,7 @@ services:
       APP_ENV: production
       PGVECTOR_HOST: db
       PGVECTOR_PORT: 5432
-      DB_AUTO_CREATE_TABLES: "false"
+      DB_AUTO_CREATE_TABLES: "true"
     ports:
       - "8000:8000"
     depends_on:
@@ -35,7 +35,7 @@ services:
       POSTGRES_USER: ${PGVECTOR_USER:-postgres}
       POSTGRES_PASSWORD: ${PGVECTOR_PASSWORD:-postgres}
     ports:
-      - "127.0.0.1:${PGVECTOR_PORT:-5435}:5432"
+      - "0.0.0.0:${PGVECTOR_PORT:-5435}:5432"
     volumes:
       - ./postgres_data:/var/lib/postgresql/data
     healthcheck:
