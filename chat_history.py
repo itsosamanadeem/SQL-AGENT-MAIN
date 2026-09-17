@@ -9,18 +9,19 @@ from psycopg.rows import dict_row
 load_dotenv()
 
 
+from urllib.parse import quote_plus
+
 def build_chat_db_uri() -> str:
     return os.getenv(
         "CHAT_HISTORY_DB_URI",
         "postgresql://{user}:{password}@{host}:{port}/{database}?sslmode=disable".format(
-            user=os.getenv("PGVECTOR_USER", "postgres"),
-            password=os.getenv("PGVECTOR_PASSWORD", "postgres"),
+            user=quote_plus(os.getenv("PGVECTOR_USER", "postgres")),
+            password=quote_plus(os.getenv("PGVECTOR_PASSWORD", "postgres")),
             host=os.getenv("PGVECTOR_HOST", "localhost"),
             port=os.getenv("PGVECTOR_PORT", "5435"),
             database=os.getenv("PGVECTOR_DB", "postgres"),
         ),
     )
-
 
 def clean_title(value: str | None) -> str | None:
     if not value:
